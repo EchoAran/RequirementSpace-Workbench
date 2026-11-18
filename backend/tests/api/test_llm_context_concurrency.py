@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
 from backend.api.dependencies.llm import get_llm_context
-from backend.api.modules.decision_workflow.public import ChoiceActionResponse
+from backend.api.modules.decision_workflow.public import ChoiceActionResult
 from backend.api.modules.version_control.application.branch_service import create_branch
 from backend.api.modules.version_control.application.clean_initialization import create_initial_workspace
 from backend.api.modules.version_control.schemas import BranchCreateRequest
@@ -46,8 +46,6 @@ from backend.database.model import (
 )
 from backend.main import app
 from backend.services.llm_handler_service import LLMHandler
-
-DATABASE_URL = "sqlite+aiosqlite:///:memory:"
 
 # ---------------------------------------------------------------------------
 # Test-only router that inspects context + delays to force overlap
@@ -106,8 +104,12 @@ app.include_router(context_router)
 # Fixtures
 # ---------------------------------------------------------------------------
 @pytest.fixture
-async def llm_test_db():
-    engine = create_async_engine(DATABASE_URL, echo=False)
+async def llm_test_db(tmp_path):
+    # 并发用例需要每个请求持有独立连接；共享 :memory: 连接无法承载并发事务。
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{tmp_path / 'llm_context_concurrency.db'}",
+        echo=False,
+    )
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     session_factory = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
@@ -555,13 +557,13 @@ async def test_scenario_choice_accept_uses_scoped_context(llm_test_db):
         choice_id = choice.id
         await session.commit()
 
-    async def _accept_with_context(**kwargs):
+    async def _accept_with_context(*args, **kwargs):
         ctx = current_llm_context.get()
         assert ctx is not None
         assert ctx.api_url == "https://api.choice-accept.com"
         assert ctx.api_key == "sk-choice-accept-key"
         assert ctx.model_name == "gpt-choice-accept"
-        return ChoiceActionResponse(
+        return ChoiceActionResult(
             message="choice_accepted",
             choice_id=choice_id,
             status="accepted",
@@ -595,7 +597,7 @@ async def test_blank_project_ai_branch_uses_scoped_context(llm_test_db):
         "gpt-blank-project",
     )
 
-    async def _create_with_context(**kwargs):
+    async def _create_with_context(command, session):
         ctx = current_llm_context.get()
         assert ctx is not None
         assert ctx.api_key == "sk-blank-project-key"

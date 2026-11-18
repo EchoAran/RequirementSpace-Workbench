@@ -5,10 +5,17 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from backend.api.modules.decision_workflow.choice_group import routes
 from backend.api.modules.decision_workflow.choice_group.application import choice_service as service_module
+from backend.api.modules.decision_workflow.choice_group.application.contracts import AcceptChoiceCommand
+from backend.application.errors import ApplicationError
+from backend.application.operations import (
+    WRITE_BASIS_INITIALIZATION,
+    system_operation,
+)
 from backend.database.model import Base, BranchWorkspaceModel, ChoiceGroupModel, ChoiceModel, ProjectModel, RequirementBranchModel, UserModel
 
 
@@ -31,6 +38,13 @@ async def branch_client(monkeypatch):
             await session.flush()
             session.add(ChoiceModel(id=index, choice_group_id=index, workspace_id=index if index < 4 else None, title="Rules", rationale="", status="candidate", patch={}, apply_mode="draft_payload", draft_type="rule", payload={"rules": []}))
         await session.flush()
+        await session.commit()
+        system_operation(
+            session,
+            operation_id="test.choice.branch",
+            write_basis=WRITE_BASIS_INITIALIZATION,
+            resource_scope="project=project",
+        )
         user = await session.get(UserModel, 1)
 
         async def project_access(*args):
@@ -40,10 +54,15 @@ async def branch_client(monkeypatch):
         async def llm_context(*args, **kwargs):
             yield
 
-        monkeypatch.setattr(routes, "require_owned_project", project_access)
+        monkeypatch.setattr(routes, "require_project_editor", project_access)
         monkeypatch.setattr(routes, "require_project_member", project_access)
         monkeypatch.setattr(routes, "llm_context_manager", llm_context)
         app = FastAPI()
+
+        @app.exception_handler(ApplicationError)
+        async def _application_error_handler(request, exc):
+            return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+
         app.include_router(routes.router)
         app.dependency_overrides[routes.get_current_user] = lambda: user
         app.dependency_overrides[routes.get_session] = lambda: session
@@ -129,7 +148,10 @@ async def test_service_rejects_workspace_mismatch_before_staleness_or_apply(bran
     _, session = branch_client
     check = AsyncMock()
     monkeypatch.setattr(routes.choice_service, "_check_generation_choice_staleness", check)
-    with pytest.raises(ValueError, match="choice_group_not_found"):
-        await routes.choice_service.accept_choice(1, 3, session, workspace_id=2, force=True)
+    with pytest.raises(ApplicationError, match="choice_not_found"):
+        await routes.choice_service.accept_choice(
+            AcceptChoiceCommand(project_id=1, choice_id=3, workspace_id=2, force=True),
+            session,
+        )
     check.assert_not_awaited()
     assert (await session.get(ChoiceGroupModel, 3)).status == "open"

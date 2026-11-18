@@ -46,9 +46,6 @@ from backend.api.modules.version_control.application.workspace_serializer import
     build_workspace_state_dict,
     serialize_workspace,
 )
-from backend.api.modules.version_control.dependencies import (
-    map_branch_error,
-)
 from backend.api.modules.version_control.domain.semantic_diff import (
     compute_semantic_diff,
     find_entity_meta,
@@ -93,7 +90,6 @@ __all__ = [
     "list_branches",
     "list_commits",
     "list_merge_requests",
-    "map_branch_error",
     "perform_merge",
     "rename_branch",
     "resolve_branch_context",

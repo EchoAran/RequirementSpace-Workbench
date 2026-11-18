@@ -1,8 +1,10 @@
 import logging
 import time
 
-from fastapi import BackgroundTasks
 from sqlalchemy import select
+
+from backend.application.errors import ApplicationError
+from backend.application.background import BackgroundTaskScheduler
 
 from backend.api.modules.diagnosis_quality.next_suggestion.application.next_suggestion_service import (
     NextSuggestionService,
@@ -52,7 +54,7 @@ class FindingService:
         action: str | None,
         session,
         workspace_id: int,
-        background_tasks: BackgroundTasks | None = None,
+        background_tasks: BackgroundTaskScheduler | None = None,
         public_project_id: str | None = None,
     ) -> list[Finding]:
         stage_clean, view_clean = normalize_finding_filters(
@@ -126,7 +128,7 @@ class FindingService:
         workspace_id: int,
         stage: str = "all",
         action: str | None = None,
-        background_tasks: BackgroundTasks | None = None,
+        background_tasks: BackgroundTaskScheduler | None = None,
         public_project_id: str | None = None,
     ) -> dict[str, list[Finding]]:
         """Collect and partition findings into all 4 views (issues, health, gate, next_action) in a single pass."""
@@ -212,6 +214,8 @@ class FindingService:
                     workspace_id=workspace_id,
                 )
                 findings.extend(stage_findings)
+            except ApplicationError:
+                raise
             except Exception as error:
                 log_event(
                     logger,

@@ -316,6 +316,24 @@ class FindingsByView(CamelModel):
     gate: list[FindingResponse] = []
     health: list[FindingResponse] = []
 
+class ActivityEventResponse(CamelModel):
+    sequence: int
+    cursor: str
+    event_type: str
+    actor_user_id: int | None = None
+    resource_refs: list[dict] = []
+    requires_projection: bool = False
+    audit_log_id: int | None = None
+    receipt_id: int | None = None
+    created_at: str
+
+
+class ActivityFeedResponse(CamelModel):
+    events: list[ActivityEventResponse]
+    next_cursor: str
+    model_revision: int
+
+
 class WorkspaceHydrationResponse(CamelModel):
     project_id: str
     project_detail: ProjectDetailResponse | None = None
@@ -323,3 +341,6 @@ class WorkspaceHydrationResponse(CamelModel):
     findings_by_view: FindingsByView = FindingsByView()
     choice_groups: list[ChoiceGroupResponse] = []
     stage_progress: StageProgressResponse | None = None
+    model_revision: int
+    head_commit_public_id: str | None = None
+    activity_cursor: str

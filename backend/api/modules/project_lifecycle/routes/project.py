@@ -13,6 +13,7 @@ from backend.api.dependencies.project_access import (
 )
 from backend.api.modules.project_lifecycle.ports import get_project_service
 from backend.api.modules.project_lifecycle.schemas.project import (
+    ActivityFeedResponse,
     PerceptionSlotDeleteResponse,
     ProjectDeleteResponse,
     ProjectDetailResponse,
@@ -26,7 +27,7 @@ from backend.api.modules.project_lifecycle.schemas.project import (
     StageTransitionResponse,
     WorkspaceHydrationResponse,
 )
-from backend.api.modules.version_control.dependencies import reject_commit_write
+from backend.api.dependencies.version_control import reject_commit_write
 from backend.core.locale import resolve_effective_locale
 from backend.database.model import ProjectModel, UserModel
 
@@ -86,7 +87,7 @@ async def get_project_detail(
             detail.current_user_role = cached[1].role
         return detail
     except (ValueError, PermissionError) as error:
-        from backend.api.modules.version_control.public import map_branch_error
+        from backend.api.dependencies.version_control import map_branch_error
         raise map_branch_error(error)
 
 
@@ -115,9 +116,35 @@ async def get_workspace_hydration(
             hydration.project_detail.current_user_role = cached[1].role
         return hydration
     except (ValueError, PermissionError) as error:
-        from backend.api.modules.version_control.public import map_branch_error
+        from backend.api.dependencies.version_control import map_branch_error
         raise map_branch_error(error)
 
+
+
+@router.get(
+    "/{project_id}/activity",
+    response_model=ActivityFeedResponse,
+)
+async def list_activity_events(
+    project_id: str,
+    branch: str | None = Query(None),
+    after: str | None = Query(None),
+    limit: int = Query(100, ge=1, le=500),
+    user: UserModel = Depends(get_current_user),
+    owned_project: ProjectModel = Depends(require_project_member),
+    session: AsyncSession = Depends(get_session),
+):
+    try:
+        return await project_service.list_activity_events(
+            project_id=owned_project.id,
+            session=session,
+            branch_ref=branch,
+            user_id=user.id,
+            after=after,
+            limit=limit,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
 
 
 @router.post(
@@ -142,7 +169,7 @@ async def stage_transition(
             session=session,
         )
     except (ValueError, PermissionError) as error:
-        from backend.api.modules.version_control.public import map_branch_error
+        from backend.api.dependencies.version_control import map_branch_error
         raise map_branch_error(error)
 
 
@@ -172,7 +199,7 @@ async def delete_perception_slot(
             workspace_id=ws_obj.id,
         )
     except (ValueError, PermissionError) as error:
-        from backend.api.modules.version_control.public import map_branch_error
+        from backend.api.dependencies.version_control import map_branch_error
         raise map_branch_error(error)
 
 
@@ -238,7 +265,7 @@ async def export_project_json(
 
     from fastapi.responses import JSONResponse
 
-    from backend.api.modules.version_control.application.branch_service import (
+    from backend.api.modules.version_control.public import (
         resolve_branch_context,
     )
     branch_obj, _ws_obj, _perms = await session.run_sync(
@@ -281,7 +308,7 @@ async def export_project_markdown(
 ):
     import re
 
-    from backend.api.modules.version_control.application.branch_service import (
+    from backend.api.modules.version_control.public import (
         resolve_branch_context,
     )
     branch_obj, _ws_obj, _perms = await session.run_sync(
@@ -325,7 +352,7 @@ async def export_project_spl_syntax(
 ):
     import re
 
-    from backend.api.modules.version_control.application.branch_service import (
+    from backend.api.modules.version_control.public import (
         resolve_branch_context,
     )
     branch_obj, _ws_obj, _perms = await session.run_sync(
@@ -378,7 +405,7 @@ async def export_project_spl_semantic(
     if os.getenv("SPL_SEMANTIC_EXPORT_ENABLED", "true").lower() == "false":
         raise HTTPException(status_code=400, detail="spl_export_semantic_disabled")
 
-    from backend.api.modules.version_control.application.branch_service import (
+    from backend.api.modules.version_control.public import (
         resolve_branch_context,
     )
     branch_obj, _ws_obj, _perms = await session.run_sync(
@@ -473,5 +500,5 @@ async def get_stage_progress(
             user_id=user.id,
         )
     except (ValueError, PermissionError) as error:
-        from backend.api.modules.version_control.public import map_branch_error
+        from backend.api.dependencies.version_control import map_branch_error
         raise map_branch_error(error)

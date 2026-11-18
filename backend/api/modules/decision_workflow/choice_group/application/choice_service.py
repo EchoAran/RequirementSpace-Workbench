@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+import logging
 
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
@@ -8,17 +9,34 @@ from backend.api.modules.decision_workflow.candidate_generation.application.gene
     get_adapter,
     get_generation_choice_applier,
 )
+from backend.api.modules.decision_workflow.choice_group.application.contracts import (
+    AcceptChoiceCommand,
+    ChoiceActionResult,
+    ChoiceGroupResult,
+    ChoiceResult,
+    DiscardChoiceGroupCommand,
+    RejectChoiceCommand,
+)
 from backend.api.modules.decision_workflow.choice_group.schemas import (
-    ChoiceActionResponse,
     ChoiceGroupResponse,
     ChoiceResponse,
 )
-from backend.core.engines.patch_engine import GraphPatchEngine
+from backend.application.errors import ApplicationError
+from backend.application.graph_patch import get_graph_patch_applier
 from backend.core.issue_resolution.ai.base_ai_solver import RepairProposal
-from backend.core.logging.events import FLOW_REFINEMENT_REJECTED
+from backend.core.logging import get_logger, log_event
+from backend.core.logging.events import CHOICE_GROUP_RESOLVED, FLOW_REFINEMENT_REJECTED
 from backend.core.notifier import get_notifier
 from backend.core.observability import emit_how_lifecycle_event
 from backend.database.model import AuditLogModel, ChoiceGroupModel, ChoiceModel
+
+logger = get_logger(__name__)
+
+
+def _choice_error(error: ValueError, *, status_map: dict[str, int] | None = None) -> ApplicationError:
+    code = str(error)
+    status_code = (status_map or {}).get(code, 400)
+    return ApplicationError(code, status_code)
 
 _NODE_INVALIDATION = {
     "actor": (
@@ -59,7 +77,7 @@ _LINK_INVALIDATION = {
 
 class ChoiceService:
     def __init__(self):
-        self.patch_engine = GraphPatchEngine()
+        self.patch_engine = None
 
     async def create_choice_group(
         self,
@@ -257,49 +275,80 @@ class ChoiceService:
 
     async def accept_choice(
         self,
-        project_id: int,
-        choice_id: int,
+        command: AcceptChoiceCommand,
         session,
-        workspace_id: int,
-        force: bool = False,
-        expected_workspace_version: str | int | None = None,
-    ) -> ChoiceActionResponse:
+    ) -> ChoiceActionResult:
         """
         Accepts a choice. Dispatches based on choice.apply_mode:
         - "patch": apply GraphPatch (existing issue repair behavior)
         - "draft_payload": apply via GenerationChoiceApplier (new generation path)
         Stale check runs before draft_payload acceptance unless force=True.
         """
-        choice, group = await self._load_choice_for_acceptance(
-            project_id,
-            choice_id,
-            session,
-            workspace_id=workspace_id,
+        try:
+            choice, group = await self._load_choice_for_acceptance(
+                command.project_id,
+                command.choice_id,
+                session,
+                workspace_id=command.workspace_id,
+            )
+            if choice.apply_mode == "patch":
+                result = await self._accept_patch_mode_choice(
+                    choice,
+                    group,
+                    project_id=command.project_id,
+                    choice_id=command.choice_id,
+                    session=session,
+                    workspace_id=command.workspace_id,
+                )
+            elif choice.apply_mode == "draft_payload":
+                result = await self._accept_draft_payload_choice(
+                    choice,
+                    group,
+                    project_id=command.project_id,
+                    choice_id=command.choice_id,
+                    session=session,
+                    force=command.force,
+                    workspace_id=command.workspace_id,
+                    expected_workspace_version=command.expected_workspace_version,
+                )
+            else:
+                raise ValueError(f"unsupported_choice_apply_mode: {choice.apply_mode}")
+        except ValueError as error:
+            raise _choice_error(
+                error,
+                status_map={
+                    "choice_not_found": 404,
+                    "choice_group_already_resolved": 409,
+                },
+            ) from error
+
+        log_event(
+            logger,
+            logging.INFO,
+            "domain",
+            CHOICE_GROUP_RESOLVED,
+            "Choice group resolved",
+            project_id=command.project_id,
+            choice_group_id=group.id,
+            status="resolved",
         )
-        if choice.apply_mode == "patch":
-            return await self._accept_patch_mode_choice(
-                choice,
-                group,
-                project_id=project_id,
-                choice_id=choice_id,
-                session=session,
-                workspace_id=workspace_id,
-            )
-        if choice.apply_mode == "draft_payload":
-            return await self._accept_draft_payload_choice(
-                choice,
-                group,
-                project_id=project_id,
-                choice_id=choice_id,
-                session=session,
-                force=force,
-                workspace_id=workspace_id,
-                expected_workspace_version=expected_workspace_version,
-            )
-        raise ValueError(f"unsupported_choice_apply_mode: {choice.apply_mode}")
+        return result
+
+    async def resolve_choice_target(
+        self,
+        project_id: int,
+        choice_id: int,
+        session,
+        workspace_id: int,
+    ) -> None:
+        """确认候选存在且属于项目/工作区；供需要外部配置前的入口校验复用。"""
+        try:
+            await self._load_scoped_choice(project_id, choice_id, session, workspace_id)
+        except ValueError as error:
+            raise _choice_error(error, status_map={"choice_not_found": 404}) from error
 
     @staticmethod
-    async def _load_choice_for_acceptance(project_id, choice_id, session, workspace_id: int):
+    async def _load_scoped_choice(project_id, choice_id, session, workspace_id: int):
         choice_res = await session.execute(
             select(ChoiceModel)
             .where(ChoiceModel.id == choice_id)
@@ -309,13 +358,18 @@ class ChoiceService:
         if not choice:
             raise ValueError("choice_not_found")
 
-        # 2. Fetch choice group
         group = choice.choice_group
         if not group or group.project_id != project_id or (
             group.workspace_id != workspace_id
         ):
-            raise ValueError("choice_group_not_found")
+            raise ValueError("choice_not_found")
+        return choice, group
 
+    @staticmethod
+    async def _load_choice_for_acceptance(project_id, choice_id, session, workspace_id: int):
+        choice, group = await ChoiceService._load_scoped_choice(
+            project_id, choice_id, session, workspace_id
+        )
         if group.status == "resolved":
             raise ValueError("choice_group_already_resolved")
         return choice, group
@@ -329,16 +383,15 @@ class ChoiceService:
         choice_id: int,
         session,
         workspace_id: int,
-    ) -> ChoiceActionResponse:
-        async with session.begin_nested():
-            result = await self._accept_patch_choice(
-                choice,
-                group,
-                project_id,
-                session,
-                workspace_id=workspace_id,
-            )
-        return ChoiceActionResponse(
+    ) -> ChoiceActionResult:
+        result = await self._accept_patch_choice(
+            choice,
+            group,
+            project_id,
+            session,
+            workspace_id=workspace_id,
+        )
+        return ChoiceActionResult(
             message=_accept_message(result),
             choice_id=choice_id,
             status="accepted",
@@ -362,7 +415,7 @@ class ChoiceService:
         force: bool,
         workspace_id: int,
         expected_workspace_version: str | int | None = None,
-    ) -> ChoiceActionResponse:
+    ) -> ChoiceActionResult:
         stale_response = await self._check_generation_choice_staleness(
             choice,
             group,
@@ -407,7 +460,7 @@ class ChoiceService:
         )
         await session.flush()
         adapter_info = _get_apply_behavior(draft_type, choice)
-        return ChoiceActionResponse(
+        return ChoiceActionResult(
             message="choice_accepted",
             choice_id=choice_id,
             status="accepted",
@@ -425,7 +478,7 @@ class ChoiceService:
         choice_id: int,
         session,
         force: bool,
-    ) -> ChoiceActionResponse | None:
+    ) -> ChoiceActionResult | None:
         if not group.generation_type:
             return None
         # P3 contract: for "flow" and "rule", force=True cannot bypass stale validation
@@ -455,7 +508,7 @@ class ChoiceService:
             },
         ))
         await session.flush()
-        return ChoiceActionResponse(
+        return ChoiceActionResult(
             message="choice_context_stale",
             choice_id=choice_id,
             status="candidate",
@@ -498,7 +551,8 @@ class ChoiceService:
         workspace_id: int,
     ) -> dict:
         """Apply a patch-type choice (existing issue repair logic)."""
-        await self.patch_engine.apply_patch(
+        applier = self.patch_engine or get_graph_patch_applier()
+        await applier.apply_patch(
             project_id, choice.patch, session, workspace_id=workspace_id
         )
         choice.status = "accepted"
@@ -660,94 +714,118 @@ class ChoiceService:
 
     async def reject_choice(
         self,
-        project_id: int,
-        choice_id: int,
+        command: RejectChoiceCommand,
         session,
-    ) -> ChoiceActionResponse:
+    ) -> ChoiceActionResult:
         """Marks a choice as rejected."""
-        choice_res = await session.execute(
-            select(ChoiceModel)
-            .where(ChoiceModel.id == choice_id)
-            .options(selectinload(ChoiceModel.choice_group))
-        )
-        choice = choice_res.scalar_one_or_none()
-        if not choice:
-            raise ValueError("choice_not_found")
-
-        group = choice.choice_group
-        if not group or group.project_id != project_id:
-            raise ValueError("choice_group_not_found")
-
-        choice.status = "rejected"
-
-        # Phase 6: audit log with generation type if applicable
-        gen_type = group.generation_type if group else None
-        if gen_type == "flow_refinement":
-            payload = choice.payload or {}
-            emit_how_lifecycle_event(
-                FLOW_REFINEMENT_REJECTED,
-                capability="flow_refinement",
-                project_id=project_id,
-                workspace_id=group.workspace_id,
-                flow_logical_uuid=payload.get("target_flow_logical_uuid"),
-                correlation_id=payload.get("context_hash"),
+        try:
+            choice_res = await session.execute(
+                select(ChoiceModel)
+                .where(ChoiceModel.id == command.choice_id)
+                .options(selectinload(ChoiceModel.choice_group))
             )
-        action = "generation_choice_rejected" if gen_type else "reject_choice"
-        session.add(AuditLogModel(
-            project_id=project_id,
-            action_type=action,
-            summary=f"拒绝候选: {choice.title}",
-            target_type="choice",
-            target_id=str(choice_id),
-            payload={"generation_type": gen_type} if gen_type else {},
-        ))
+            choice = choice_res.scalar_one_or_none()
+            if not choice:
+                raise ValueError("choice_not_found")
 
-        await session.flush()
+            group = choice.choice_group
+            if (
+                not group
+                or group.project_id != command.project_id
+                or group.workspace_id != command.workspace_id
+            ):
+                raise ValueError("choice_not_found")
 
-        return ChoiceActionResponse(
+            choice.status = "rejected"
+
+            # Phase 6: audit log with generation type if applicable
+            gen_type = group.generation_type if group else None
+            if gen_type == "flow_refinement":
+                payload = choice.payload or {}
+                emit_how_lifecycle_event(
+                    FLOW_REFINEMENT_REJECTED,
+                    capability="flow_refinement",
+                    project_id=command.project_id,
+                    workspace_id=group.workspace_id,
+                    flow_logical_uuid=payload.get("target_flow_logical_uuid"),
+                    correlation_id=payload.get("context_hash"),
+                )
+            action = "generation_choice_rejected" if gen_type else "reject_choice"
+            session.add(AuditLogModel(
+                project_id=command.project_id,
+                action_type=action,
+                summary=f"拒绝候选: {choice.title}",
+                target_type="choice",
+                target_id=str(command.choice_id),
+                payload={"generation_type": gen_type} if gen_type else {},
+            ))
+
+            await session.flush()
+        except ValueError as error:
+            raise _choice_error(
+                error,
+                status_map={
+                    "choice_not_found": 404,
+                },
+            ) from error
+
+        return ChoiceActionResult(
             message="choice_rejected",
-            choice_id=choice_id,
+            choice_id=command.choice_id,
             status="rejected",
         )
 
     async def discard_choice_group(
         self,
-        project_id: int,
-        group_id: int,
+        command: DiscardChoiceGroupCommand,
         session,
-    ) -> ChoiceGroupResponse:
+    ) -> ChoiceGroupResult:
         """
         Phase 1: 丢弃整个 choice group。
         只允许丢弃 open/stale/failed 的 group。丢弃后不写入真实模型。
         diskard 的 group 不再可操作。
         """
-        res = await session.execute(
-            select(ChoiceGroupModel)
-            .where(ChoiceGroupModel.id == group_id, ChoiceGroupModel.project_id == project_id)
-            .options(
-                selectinload(ChoiceGroupModel.choices),
-                selectinload(ChoiceGroupModel.project)
+        try:
+            res = await session.execute(
+                select(ChoiceGroupModel)
+                .where(
+                    ChoiceGroupModel.id == command.group_id,
+                    ChoiceGroupModel.project_id == command.project_id,
+                    ChoiceGroupModel.workspace_id == command.workspace_id,
+                )
+                .options(
+                    selectinload(ChoiceGroupModel.choices),
+                    selectinload(ChoiceGroupModel.project)
+                )
             )
-        )
-        group = res.scalar_one_or_none()
-        if not group:
-            raise ValueError("choice_group_not_found")
+            group = res.scalar_one_or_none()
+            if not group:
+                raise ValueError("choice_group_not_found")
 
-        if group.status == "resolved":
-            raise ValueError("resolved_group_cannot_be_discarded")
+            if group.status == "resolved":
+                raise ValueError("resolved_group_cannot_be_discarded")
 
-        group.status = "discarded"
-        for choice in group.choices:
-            choice.status = "discarded"
-        self._record_choice_group_discarded(
-            group,
-            project_id=project_id,
-            group_id=group_id,
-            session=session,
-        )
+            group.status = "discarded"
+            for choice in group.choices:
+                choice.status = "discarded"
+            self._record_choice_group_discarded(
+                group,
+                project_id=command.project_id,
+                group_id=command.group_id,
+                session=session,
+            )
 
-        await session.flush()
-        return self._build_choice_group_response(group)
+            await session.flush()
+        except ValueError as error:
+            raise _choice_error(
+                error,
+                status_map={
+                    "choice_group_not_found": 404,
+                    "resolved_group_cannot_be_discarded": 409,
+                },
+            ) from error
+
+        return self._build_choice_group_result(group)
 
     @staticmethod
     def _record_choice_group_discarded(
@@ -781,10 +859,10 @@ class ChoiceService:
         ))
 
     @staticmethod
-    def _build_choice_group_response(
+    def _build_choice_group_result(
         group: ChoiceGroupModel,
-    ) -> ChoiceGroupResponse:
-        return ChoiceGroupResponse(
+    ) -> ChoiceGroupResult:
+        return ChoiceGroupResult(
             id=group.id,
             project_id=group.project.public_id,
             slot_id=group.slot_id,
@@ -804,7 +882,7 @@ class ChoiceService:
             failure_count=group.failure_count,
             status_detail=group.status_detail,
             choices=[
-                ChoiceResponse(
+                ChoiceResult(
                     id=choice.id,
                     choice_group_id=choice.choice_group_id,
                     title=choice.title,

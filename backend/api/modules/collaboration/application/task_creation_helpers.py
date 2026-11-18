@@ -1,6 +1,6 @@
 import sqlalchemy as sa
-from fastapi import HTTPException
 
+from backend.application.errors import ApplicationError
 from backend.database.model import (
     BusinessObjectModel,
     ChoiceModel,
@@ -19,18 +19,20 @@ def validate_task_creator(member, detail: str) -> None:
         "admin",
         "editor",
     }:
-        raise HTTPException(status_code=403, detail=detail)
+        raise ApplicationError("task_permission_denied", 403, detail=detail)
 
 
 def validate_task_assignee(member) -> None:
     if not member:
-        raise HTTPException(
-            status_code=400,
+        raise ApplicationError(
+            "invalid_task_assignee",
+            400,
             detail="Assignee must be an active project member.",
         )
     if member.role == "viewer":
-        raise HTTPException(
-            status_code=400,
+        raise ApplicationError(
+            "invalid_task_assignee",
+            400,
             detail="Cannot assign tasks to a viewer.",
         )
 
@@ -101,8 +103,9 @@ async def load_validated_target(
         node,
     )
     if node_project_id != project_id:
-        raise HTTPException(
-            status_code=404,
+        raise ApplicationError(
+            "task_target_not_found",
+            404,
             detail=(
                 f"Target node {node_kind}:{node_id} "
                 "not found in this project."

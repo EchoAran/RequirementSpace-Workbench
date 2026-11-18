@@ -27,8 +27,10 @@ from backend.api.modules.requirements_core.public import (
     ActorGenerationService,
     FlowGenerationService,
     FlowRefinementService,
+    GraphPatchEngine,
     RuleGenerationService,
 )
+from backend.application.graph_patch import set_graph_patch_applier
 
 logger = logging.getLogger(__name__)
 
@@ -98,6 +100,7 @@ def bootstrap_services():
     set_scope_generation_service(scope_gen)
     set_project_creation_service(proj_creation)
     set_project_service(project_srv)
+    set_graph_patch_applier(GraphPatchEngine())
 
     registry.generation_backend = "skill"
     registry.scope_generation_service = scope_gen

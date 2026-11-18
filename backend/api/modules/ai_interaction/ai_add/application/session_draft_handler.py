@@ -385,7 +385,7 @@ class AIAddDraftHandler:
         db_session,
         workspace_id: int,
     ) -> None:
-        from fastapi import HTTPException
+        from backend.application.errors import ApplicationError
 
         from backend.api.modules.decision_workflow.public import GenerativeDraftStore
         from backend.database.model import CollaborationTaskModel, NotificationModel
@@ -443,9 +443,11 @@ class AIAddDraftHandler:
         ))
         await db_session.flush()
         await GenerativeDraftStore.delete_draft(draft_id, owner_user_id, db_session)
+        # 冲突任务与草稿删除必须先持久化，随后以 409 响应告知客户端。
         await db_session.commit()
-        raise HTTPException(
-            status_code=409,
+        raise ApplicationError(
+            "ai_draft_conflict_detected",
+            409,
             detail={
                 "message": "ai_draft_conflict_detected",
                 "task_id": task.id,

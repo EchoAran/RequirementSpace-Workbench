@@ -21,6 +21,10 @@ from backend.api.modules.decision_workflow.candidate_generation.application.gene
     GenerationChoiceService,
     get_adapter,
 )
+from backend.api.modules.decision_workflow.choice_group.application.contracts import (
+    AcceptChoiceCommand,
+    DiscardChoiceGroupCommand,
+)
 from backend.database.model import (
     ActorModel,
     Base,
@@ -306,11 +310,13 @@ class TestActorChoiceGroupIntegration:
         from backend.api.modules.decision_workflow.choice_group.application.choice_service import ChoiceService
         cs = ChoiceService()
         accept_result = await cs.accept_choice(
-            project_id=project_id,
-            choice_id=choice_id,
-            session=db_session,
-            force=True,
-                                  workspace_id=workspace_id,
+            AcceptChoiceCommand(
+                project_id=project_id,
+                choice_id=choice_id,
+                workspace_id=workspace_id,
+                force=True,
+            ),
+            db_session,
         )
         assert accept_result.status == "accepted"
 
@@ -340,7 +346,12 @@ class TestActorChoiceGroupIntegration:
         from backend.api.modules.decision_workflow.choice_group.application.choice_service import ChoiceService
         cs = ChoiceService()
         discard_result = await cs.discard_choice_group(
-            project_id=project_id, group_id=group_id, session=db_session,
+            DiscardChoiceGroupCommand(
+                project_id=project_id,
+                group_id=group_id,
+                workspace_id=workspace_id,
+            ),
+            db_session,
         )
         assert discard_result.status == "discarded"
 
@@ -409,8 +420,13 @@ class TestScenarioChoiceGroupIntegration:
         assert len((await db_session.execute(select(ScenarioModel))).scalars().all()) == 2
 
         accepted = await ChoiceService().accept_choice(
-            project_id=project_id, choice_id=result["choices"][0]["id"],
-            session=db_session, force=True, workspace_id=workspace_id,
+            AcceptChoiceCommand(
+                project_id=project_id,
+                choice_id=result["choices"][0]["id"],
+                workspace_id=workspace_id,
+                force=True,
+            ),
+            db_session,
         )
         assert accepted.status == "accepted"
         scenarios = (await db_session.execute(select(ScenarioModel))).scalars().all()
@@ -517,11 +533,13 @@ class TestScenarioChoiceGroupIntegration:
         from backend.api.modules.decision_workflow.choice_group.application.choice_service import ChoiceService
         cs = ChoiceService()
         accept_result = await cs.accept_choice(
-            project_id=project_id,
-            choice_id=choice_id,
-            session=db_session,
-            force=True,
-                                  workspace_id=workspace_id,
+            AcceptChoiceCommand(
+                project_id=project_id,
+                choice_id=choice_id,
+                workspace_id=workspace_id,
+                force=True,
+            ),
+            db_session,
         )
         assert accept_result.status == "accepted"
 
@@ -561,7 +579,12 @@ class TestScenarioChoiceGroupIntegration:
         from backend.api.modules.decision_workflow.choice_group.application.choice_service import ChoiceService
         cs = ChoiceService()
         discard_result = await cs.discard_choice_group(
-            project_id=project_id, group_id=group_id, session=db_session,
+            DiscardChoiceGroupCommand(
+                project_id=project_id,
+                group_id=group_id,
+                workspace_id=workspace_id,
+            ),
+            db_session,
         )
         assert discard_result.status == "discarded"
 
@@ -600,10 +623,12 @@ class TestScenarioStaleDetection:
         from backend.api.modules.decision_workflow.choice_group.application.choice_service import ChoiceService
         cs = ChoiceService()
         accept_result = await cs.accept_choice(
-            project_id=project_id,
-            choice_id=choice_id,
-            session=db_session,
-                                  workspace_id=workspace_id,
+            AcceptChoiceCommand(
+                project_id=project_id,
+                choice_id=choice_id,
+                workspace_id=workspace_id,
+            ),
+            db_session,
         )
         assert accept_result.is_stale is True
         assert accept_result.stale_reason is not None
@@ -628,11 +653,13 @@ class TestScenarioStaleDetection:
         cs = ChoiceService()
         # force=True 且 feature 存在 → 正常采纳
         accept_result = await cs.accept_choice(
-            project_id=project_id,
-            choice_id=choice_id,
-            session=db_session,
-            force=True,
-                                  workspace_id=workspace_id,
+            AcceptChoiceCommand(
+                project_id=project_id,
+                choice_id=choice_id,
+                workspace_id=workspace_id,
+                force=True,
+            ),
+            db_session,
         )
         assert accept_result.status == "accepted"
         # is_stale 应为 False（未检查 stale，因为 force=True）
@@ -747,11 +774,13 @@ class TestFlowChoiceGroupIntegration:
         from backend.api.modules.decision_workflow.choice_group.application.choice_service import ChoiceService
         cs = ChoiceService()
         accept_result = await cs.accept_choice(
-            project_id=project_id,
-            choice_id=choice_id,
-            session=db_session,
-            force=True,
-            workspace_id=workspace.id,
+            AcceptChoiceCommand(
+                project_id=project_id,
+                choice_id=choice_id,
+                workspace_id=workspace.id,
+                force=True,
+            ),
+            db_session,
         )
         assert accept_result.status == "accepted"
 

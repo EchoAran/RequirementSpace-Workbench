@@ -79,6 +79,9 @@ export const workspaceApi = {
     };
     choiceGroups: any[];
     stageProgress?: any;
+    modelRevision: number;
+    headCommitPublicId?: string | null;
+    activityCursor: string;
   }> => {
     return http.get<any>(`/projects/${projectId}/hydrate`, { branch: branch ?? undefined });
   },

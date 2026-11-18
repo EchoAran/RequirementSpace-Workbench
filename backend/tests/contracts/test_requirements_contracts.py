@@ -22,6 +22,7 @@ from backend.database.model import (
     FlowTransitionModel,
 )
 from backend.main import app
+from backend.tests.support.revision_client import SyncRevisionClient
 
 DATABASE_URL = "sqlite+aiosqlite:///:memory:"
 
@@ -66,42 +67,38 @@ async def req_test_db():
     await engine.dispose()
 
 
-class BranchTestClient:
+class BranchTestClient(SyncRevisionClient):
     def __init__(self, client: TestClient, default_branch: str = "feature/contract-dev"):
-        self._client = client
-        self.default_branch = default_branch
+        super().__init__(client, default_branch=default_branch)
 
     def _inject_branch(self, url: str, kwargs: dict) -> tuple[str, dict]:
         if "/api/projects/" in url or url.startswith("/api/actor_generation_drafts") or url.startswith("/api/perception"):
             if not url.endswith("/branches") and not url.endswith("/blank_projects") and not url.endswith("/commits"):
                 params = dict(kwargs.get("params") or {})
                 if "branch" not in params and "branch=" not in url:
-                    params["branch"] = self.default_branch
+                    params["branch"] = self._default_branch
                 kwargs["params"] = params
         return url, kwargs
 
     def get(self, url: str, **kwargs):
         url, kwargs = self._inject_branch(url, kwargs)
-        return self._client.get(url, **kwargs)
+        return super().get(url, **kwargs)
 
     def post(self, url: str, **kwargs):
         url, kwargs = self._inject_branch(url, kwargs)
-        return self._client.post(url, **kwargs)
+        return super().post(url, **kwargs)
 
     def put(self, url: str, **kwargs):
         url, kwargs = self._inject_branch(url, kwargs)
-        return self._client.put(url, **kwargs)
+        return super().put(url, **kwargs)
 
     def delete(self, url: str, **kwargs):
         url, kwargs = self._inject_branch(url, kwargs)
-        return self._client.delete(url, **kwargs)
+        return super().delete(url, **kwargs)
 
     def patch(self, url: str, **kwargs):
         url, kwargs = self._inject_branch(url, kwargs)
-        return self._client.patch(url, **kwargs)
-
-    def __getattr__(self, name):
-        return getattr(self._client, name)
+        return super().patch(url, **kwargs)
 
 
 def _register_login_and_create_project(raw_client, req_test_db=None):

@@ -1,3 +1,5 @@
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from uuid import uuid4
 
 from sqlalchemy import select
@@ -14,6 +16,16 @@ from backend.services.binary_conversion_service import (
 )
 
 from .scope_generation_context import load_scope_generation_context
+
+
+@dataclass(frozen=True)
+class ScopeGenerationInput:
+    """进入外部生成前物化完成的输入，不再持有数据库连接。"""
+
+    project_id: int
+    user_requirements: str
+    feature_nodes: list[FeatureNode]
+    leaf_feature_nodes: list[FeatureNode]
 
 
 class ScopeGenerationService:
@@ -38,31 +50,35 @@ class ScopeGenerationService:
         head_commit_id: str | None = None,
         *,
         workspace_id: int,
+        commit_stage: Callable[[], Awaitable[None]],
     ) -> dict:
-        from backend.database.model import BranchWorkspaceModel, ProjectModel
+        from backend.database.model import BranchWorkspaceModel
 
-
-        # 1. Update kano_status to generating and commit immediately
+        # 阶段 1：在短事务内写入 generating、物化生成输入，然后结束读取事务释放连接。
         ws_res = await session.execute(select(BranchWorkspaceModel).where(BranchWorkspaceModel.id == workspace_id))
         ws = ws_res.scalar_one_or_none()
         if ws is None:
             raise ValueError("project_not_found")
         ws.kano_status = "generating"
-
+        generation_input = await self._load_generation_input(
+            project_id=project_id,
+            session=session,
+            workspace_id=workspace_id,
+        )
         await session.flush()
-        await session.commit()
+        await commit_stage()
 
         try:
+            # 阶段 2：不持有数据库连接执行外部生成。
             draft_id = uuid4().hex
 
             draft_payload, response_payload = await self._generate_preview(
-                project_id=project_id,
+                generation_input=generation_input,
                 user_feedback=None,
-                session=session,
-                workspace_id=workspace_id,
             )
 
             draft_payload["draft_id"] = draft_id
+            draft_payload["workspace_id"] = workspace_id
             draft_payload["branch_name"] = branch_name
             draft_payload["head_commit_id"] = head_commit_id
             response_payload["draft_id"] = draft_id
@@ -79,7 +95,7 @@ class ScopeGenerationService:
                 session=session,
             )
 
-            # 2. Re-acquire workspace/project to update state
+            # 阶段 3：短事务保存结果与完成状态；由 ApplicationExecutor 在操作返回后提交。
             ws_res = await session.execute(select(BranchWorkspaceModel).where(BranchWorkspaceModel.id == workspace_id))
             ws = ws_res.scalar_one_or_none()
             if ws:
@@ -88,19 +104,16 @@ class ScopeGenerationService:
             await session.flush()
 
             return response_payload
-        except Exception as err:
-            # Re-acquire project/workspace to set failed state
-            try:
-                ws_res = await session.execute(select(BranchWorkspaceModel).where(BranchWorkspaceModel.id == workspace_id))
-                ws = ws_res.scalar_one_or_none()
-                if ws:
-                    ws.kano_status = "failed"
-
-                await session.flush()
-                await session.commit()
-            except Exception:
-                pass
-            raise err
+        except Exception:
+            # 失败状态由独立的短事务保存，不提交生成结果或任何部分写入。
+            await session.rollback()
+            ws_res = await session.execute(select(BranchWorkspaceModel).where(BranchWorkspaceModel.id == workspace_id))
+            ws = ws_res.scalar_one_or_none()
+            if ws:
+                ws.kano_status = "failed"
+            await session.flush()
+            await commit_stage()
+            raise
 
     async def regenerate_draft(
         self,
@@ -108,12 +121,14 @@ class ScopeGenerationService:
         owner_user_id: int,
         user_feedback: str | None,
         session,
+        *,
+        commit_stage: Callable[[], Awaitable[None]],
     ) -> dict:
         from backend.database.model import ProjectModel
         draft = await self._get_draft(draft_id, owner_user_id, session)
         project_id = draft["project_id"]
 
-        # 1. Set project kano_status to generating
+        # 阶段 1：在短事务内写入 generating、物化生成输入，然后结束读取事务释放连接。
         project_res = await session.execute(
             select(ProjectModel).where(
                 ProjectModel.id == project_id,
@@ -123,18 +138,23 @@ class ScopeGenerationService:
         project = project_res.scalar_one_or_none()
         if project:
             project.kano_status = "generating"
-            await session.flush()
-            await session.commit()
+        generation_input = await self._load_generation_input(
+            project_id=project_id,
+            session=session,
+            workspace_id=draft["workspace_id"],
+        )
+        await session.flush()
+        await commit_stage()
 
         try:
+            # 阶段 2：不持有数据库连接执行外部生成。
             draft_payload, response_payload = await self._generate_preview(
-                project_id=project_id,
+                generation_input=generation_input,
                 user_feedback=user_feedback,
-                session=session,
-                                                        workspace_id=draft["workspace_id"],
             )
 
             draft_payload["draft_id"] = draft_id
+            draft_payload["workspace_id"] = draft["workspace_id"]
             response_payload["draft_id"] = draft_id
 
             from backend.api.modules.decision_workflow.public import GenerativeDraftStore
@@ -147,7 +167,7 @@ class ScopeGenerationService:
                 session=session,
             )
 
-            # 2. Re-acquire to set draft_ready
+            # 阶段 3：短事务保存结果与完成状态；由 ApplicationExecutor 在操作返回后提交。
             project_res = await session.execute(
                 select(ProjectModel).where(
                     ProjectModel.id == project_id,
@@ -159,22 +179,21 @@ class ScopeGenerationService:
             await session.flush()
 
             return response_payload
-        except Exception as err:
-            try:
-                project_res = await session.execute(
-                    select(ProjectModel).where(
-                        ProjectModel.id == project_id,
-                        ProjectModel.owner_user_id == owner_user_id,
-                    )
+        except Exception:
+            # 失败状态由独立的短事务保存，不提交生成结果或任何部分写入。
+            await session.rollback()
+            project_res = await session.execute(
+                select(ProjectModel).where(
+                    ProjectModel.id == project_id,
+                    ProjectModel.owner_user_id == owner_user_id,
                 )
-                project = project_res.scalar_one_or_none()
-                if project:
-                    project.kano_status = "failed"
-                    await session.flush()
-                    await session.commit()
-            except Exception:
-                pass
-            raise err
+            )
+            project = project_res.scalar_one_or_none()
+            if project:
+                project.kano_status = "failed"
+            await session.flush()
+            await commit_stage()
+            raise
 
     async def confirm_draft(
         self,
@@ -266,13 +285,12 @@ class ScopeGenerationService:
         from backend.api.modules.decision_workflow.public import GenerativeDraftStore
         return await GenerativeDraftStore.get_draft(draft_id, owner_user_id, session)
 
-    async def _generate_preview(
+    async def _load_generation_input(
         self,
         project_id: int,
-        user_feedback: str | None,
         session,
         workspace_id: int,
-    ) -> tuple[dict, dict]:
+    ) -> ScopeGenerationInput:
         (
             user_requirements,
             feature_nodes,
@@ -282,29 +300,41 @@ class ScopeGenerationService:
             session=session,
             workspace_id=workspace_id,
         )
+        return ScopeGenerationInput(
+            project_id=project_id,
+            user_requirements=user_requirements,
+            feature_nodes=feature_nodes,
+            leaf_feature_nodes=leaf_feature_nodes,
+        )
 
+    async def _generate_preview(
+        self,
+        generation_input: ScopeGenerationInput,
+        user_feedback: str | None,
+    ) -> tuple[dict, dict]:
+        """纯生成核心：只产生结果，不访问数据库、不保存草稿。"""
         raw = await self._scopes_generator.generate(
             ScopesGeneratorInput(
-                user_requirements=user_requirements,
-                features=feature_nodes,
+                user_requirements=generation_input.user_requirements,
+                features=generation_input.feature_nodes,
                 user_feedback=user_feedback,
             )
         )
 
         scopes = self._normalize_generated_scopes(
             raw=raw,
-            leaf_feature_nodes=leaf_feature_nodes,
+            leaf_feature_nodes=generation_input.leaf_feature_nodes,
         )
 
         draft_payload = {
-            "project_id": project_id,
+            "project_id": generation_input.project_id,
             "scopes": scopes,
         }
 
         response_payload = self._build_response_payload(
-            project_id=project_id,
+            project_id=generation_input.project_id,
             draft_payload=draft_payload,
-            feature_nodes=leaf_feature_nodes,
+            feature_nodes=generation_input.leaf_feature_nodes,
         )
 
         return draft_payload, response_payload

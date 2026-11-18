@@ -552,6 +552,107 @@
         "title": "AcceptanceCriterionUpdateRequest",
         "type": "object"
       },
+      "ActivityEventResponse": {
+        "properties": {
+          "actorUserId": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actoruserid"
+          },
+          "auditLogId": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auditlogid"
+          },
+          "createdAt": {
+            "title": "Createdat",
+            "type": "string"
+          },
+          "cursor": {
+            "title": "Cursor",
+            "type": "string"
+          },
+          "eventType": {
+            "title": "Eventtype",
+            "type": "string"
+          },
+          "receiptId": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Receiptid"
+          },
+          "requiresProjection": {
+            "default": false,
+            "title": "Requiresprojection",
+            "type": "boolean"
+          },
+          "resourceRefs": {
+            "default": [],
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Resourcerefs",
+            "type": "array"
+          },
+          "sequence": {
+            "title": "Sequence",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sequence",
+          "cursor",
+          "eventType",
+          "createdAt"
+        ],
+        "title": "ActivityEventResponse",
+        "type": "object"
+      },
+      "ActivityFeedResponse": {
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/ActivityEventResponse"
+            },
+            "title": "Events",
+            "type": "array"
+          },
+          "modelRevision": {
+            "title": "Modelrevision",
+            "type": "integer"
+          },
+          "nextCursor": {
+            "title": "Nextcursor",
+            "type": "string"
+          }
+        },
+        "required": [
+          "events",
+          "nextCursor",
+          "modelRevision"
+        ],
+        "title": "ActivityFeedResponse",
+        "type": "object"
+      },
       "ActorCreateRequest": {
         "properties": {
           "description": {
@@ -12329,6 +12430,10 @@
       },
       "WorkspaceHydrationResponse": {
         "properties": {
+          "activityCursor": {
+            "title": "Activitycursor",
+            "type": "string"
+          },
           "backendFindings": {
             "default": [],
             "items": {
@@ -12353,6 +12458,21 @@
               "issues": [],
               "nextAction": []
             }
+          },
+          "headCommitPublicId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Headcommitpublicid"
+          },
+          "modelRevision": {
+            "title": "Modelrevision",
+            "type": "integer"
           },
           "projectDetail": {
             "anyOf": [
@@ -12380,7 +12500,9 @@
           }
         },
         "required": [
-          "projectId"
+          "projectId",
+          "modelRevision",
+          "activityCursor"
         ],
         "title": "WorkspaceHydrationResponse",
         "type": "object"
@@ -17195,6 +17317,108 @@
           }
         },
         "summary": "Update Project",
+        "tags": [
+          "projects"
+        ]
+      }
+    },
+    "/api/projects/{project_id}/activity": {
+      "get": {
+        "operationId": "list_activity_events_api_projects__project_id__activity_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "branch",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Branch"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "After"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "auth_session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Auth Session"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivityFeedResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Activity Events",
         "tags": [
           "projects"
         ]

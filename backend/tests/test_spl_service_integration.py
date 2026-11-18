@@ -26,8 +26,13 @@ def _fake_resolve_branch_context(db, project_id, branch_ref=None, user_id=None):
 
 
 def _patch_route_branch_context(monkeypatch):
-    from backend.api.modules.version_control.application import branch_service
-    monkeypatch.setattr(branch_service, "resolve_branch_context", _fake_resolve_branch_context)
+    # 路由在 handler 内从 version_control.public 取用该函数，测试需替换该公开出口的绑定。
+    from backend.api.modules.version_control import public as version_control_public
+    monkeypatch.setattr(
+        version_control_public,
+        "resolve_branch_context",
+        _fake_resolve_branch_context,
+    )
 
 
 @pytest.mark.asyncio

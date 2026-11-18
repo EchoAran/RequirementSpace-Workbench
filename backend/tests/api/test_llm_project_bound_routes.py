@@ -11,6 +11,10 @@ from backend.api.modules.requirements_core.feature import routes as feature_rout
 from backend.api.modules.requirements_core.flow import routes as flow_routes
 from backend.api.modules.requirements_core.scenario import routes as scenario_routes
 from backend.api.modules.requirements_core.scope import routes as scope_routes
+from backend.application.operations import (
+    WRITE_BASIS_INITIALIZATION,
+    system_operation,
+)
 from backend.core.llm_context import current_llm_context
 
 
@@ -23,12 +27,30 @@ class _ScalarResult:
 
 
 class _Session:
+    def __init__(self):
+        self.info: dict = {}
+        system_operation(
+            self,
+            operation_id="test.llm.route",
+            write_basis=WRITE_BASIS_INITIALIZATION,
+            resource_scope="project=test",
+        )
+
     async def execute(self, _statement):
         return _ScalarResult("en-US")
 
     async def run_sync(self, fn, *args, **kwargs):
         # 阶段 2 起路由通过 run_sync 解析分支上下文；测试中以同步回调执行。
         return fn(self, *args, **kwargs)
+
+    async def flush(self):
+        return None
+
+    async def commit(self):
+        return None
+
+    async def rollback(self):
+        return None
 
 
 def _fake_resolve_branch_context(db, project_id, branch_ref=None, user_id=None):
@@ -257,8 +279,10 @@ async def test_markdown_export_resolves_project_content_locale(monkeypatch):
         capture_context,
     )
     # 阶段 2 起导出路由在 handler 内解析分支上下文；测试跳过真实分支解析。
+    from backend.api.modules.version_control import public as vc_public
     from backend.api.modules.version_control.application import branch_service as vc_branch_service
     monkeypatch.setattr(vc_branch_service, "resolve_branch_context", _fake_resolve_branch_context)
+    monkeypatch.setattr(vc_public, "resolve_branch_context", _fake_resolve_branch_context)
 
     result = await project_routes.export_project_markdown(
         "project-public-id",

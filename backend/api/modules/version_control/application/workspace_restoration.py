@@ -8,6 +8,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from backend.application.operations import mark_model_change
 from backend.api.modules.version_control.application.workspace_lifecycle.rules import (
     copy_rule_aggregate,
     restore_rule_aggregate,
@@ -298,6 +299,7 @@ def restore_workspace_from_state(
             )
             db.add(scope)
     db.flush()
+    mark_model_change(db, workspace_id=ws_id, project_id=proj_id)
 
 
 def copy_workspace(

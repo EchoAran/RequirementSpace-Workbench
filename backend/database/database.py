@@ -6,6 +6,7 @@ from collections.abc import AsyncGenerator
 
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -22,6 +23,7 @@ except ImportError:
 import os
 import urllib.parse
 
+from backend.application.errors import ApplicationError
 from backend.core.config import DATABASE_URL as raw_db_url
 from backend.core.logging import get_logger, log_event, sanitize_database_url, sanitize_message
 from backend.core.logging.events import (
@@ -121,6 +123,7 @@ def enable_sqlite_foreign_keys(dbapi_connection, connection_record) -> None:
     conn_class = type(dbapi_connection).__name__.lower()
     if "sqlite" in conn_module or "sqlite" in conn_class:
         try:
+            dbapi_connection.isolation_level = None
             cursor = dbapi_connection.cursor()
             cursor.execute("PRAGMA foreign_keys=ON")
             cursor.execute("PRAGMA journal_mode=WAL")
@@ -129,11 +132,157 @@ def enable_sqlite_foreign_keys(dbapi_connection, connection_record) -> None:
             pass
 
 
+@event.listens_for(Engine, "begin")
+def begin_sqlite_transaction(connection) -> None:
+    """SQLite 默认延迟 BEGIN；仅对本项目的 autocommit 连接显式开启事务。
+
+    Alembic/测试自建引擎保留 SQLAlchemy 默认隔离级别，SQLAlchemy 会自行发出 BEGIN，
+    此处不能重复发送，否则报 “cannot start a transaction within a transaction”。
+    """
+    if connection.dialect.name != "sqlite":
+        return
+    if getattr(connection.engine, "_explicit_sqlite_begin", False):
+        return
+    dbapi_connection = connection.connection.dbapi_connection
+    if getattr(dbapi_connection, "isolation_level", "default") is None:
+        connection.exec_driver_sql("BEGIN")
+
+
+class ProtocolAsyncSession(AsyncSession):
+    """请求级事务：在提交边界统一收尾修订、事件与幂等回执。
+
+    ``commit()`` 是唯一的收尾点：先做幂等重放判定，再 flush 收集本次事务的模型变化，
+    随后在同一事务内推进修订并写入活动事件与回执。需要回放完整响应体的幂等请求由 HTTP
+    适配层在响应生成后完成最终提交；非 HTTP 调用方直接提交即可获得相同保证。
+    """
+
+    async def flush(self, objects=None) -> None:
+        """写入竞争在 flush 阶段就映射为明确结果，而不是泄漏成 500。
+
+        模型事实写入的第一步是取得修订所有权（`before_flush` 内的条件更新），
+        并发失败方会以数据库锁错误的形式暴露；这里回滚并按当前修订映射为
+        ``revision_conflict``（版本已推进）或 ``write_contention``（仍被占用）。
+        """
+        from backend.application.operations import (
+            await_keyed_convergence,
+            is_write_contention,
+            resolve_write_contention,
+        )
+
+        try:
+            await super().flush(objects)
+        except OperationalError as error:
+            operation = self.info.get("operation")
+            if operation is None or not is_write_contention(error):
+                raise
+            await super().rollback()
+            contention = await resolve_write_contention(self, operation)
+            await await_keyed_convergence(self, operation)
+            raise contention from error
+
+    async def commit(self) -> None:
+        operation = self.info.get("operation")
+        if operation is None or not operation.mutable:
+            await super().commit()
+            return
+        if operation.committed:
+            # 已收尾的事务再次 commit 只是普通提交；有新的写入（长任务阶段提交）
+            # 时继续走协议，保证每个阶段各自推进一次活动。
+            sync_session = self.sync_session
+            needs_receipt = (
+                operation.idempotency_key is not None and operation.receipt_id is None
+            )
+            if not needs_receipt and not (
+                sync_session.new
+                or sync_session.deleted
+                or sync_session.dirty
+                or operation._pending is not None
+            ):
+                await super().commit()
+                return
+
+        from backend.application.operations import (
+            OperationReplay,
+            await_keyed_convergence,
+            canonicalize_operation_scope,
+            complete_operation_transaction,
+            conflict_from_replay,
+            finalize_operation,
+            find_receipt,
+        )
+
+        try:
+            # 先写后读：SQLite/WAL 下以写入开启事务，避免先读快照后写入触发 BUSY_SNAPSHOT。
+            await self.flush()
+            await canonicalize_operation_scope(self, operation)
+            receipt = await find_receipt(self, operation)
+            if receipt is not None:
+                # 回滚会让 ORM 实例过期，必须先在异步上下文内取出回执快照。
+                snapshot = (
+                    receipt.request_hash,
+                    receipt.response_status,
+                    receipt.response_media_type,
+                    receipt.response_body,
+                    receipt.model_revision,
+                    receipt.activity_cursor,
+                )
+                await self.rollback()
+                if snapshot[0] != operation.request_hash:
+                    raise conflict_from_replay(operation.operation_id)
+                raise OperationReplay(
+                    status_code=snapshot[1],
+                    media_type=snapshot[2],
+                    body=snapshot[3],
+                    model_revision=snapshot[4],
+                    activity_cursor=snapshot[5],
+                )
+
+            await self.run_sync(
+                lambda sync_session: finalize_operation(sync_session, operation)
+            )
+            if operation.defer_commit:
+                return
+            await super().commit()
+        except IntegrityError:
+            # 同键并发写入由回执唯一约束收敛：失败方回滚后返回已成功方的原结果。
+            await self.rollback()
+            receipt = await find_receipt(self, operation)
+            if receipt is None:
+                raise
+            snapshot = (
+                receipt.request_hash,
+                receipt.response_status,
+                receipt.response_media_type,
+                receipt.response_body,
+                receipt.model_revision,
+                receipt.activity_cursor,
+            )
+            if snapshot[0] != operation.request_hash:
+                raise conflict_from_replay(operation.operation_id) from None
+            raise OperationReplay(
+                status_code=snapshot[1],
+                media_type=snapshot[2],
+                body=snapshot[3],
+                model_revision=snapshot[4],
+                activity_cursor=snapshot[5],
+            ) from None
+        except ApplicationError as error:
+            if error.code != "revision_conflict" or operation.idempotency_key is None:
+                raise
+            # 同键并发的另一方可能已在窗口内成功：优先返回其原始结果。
+            await self.rollback()
+            await await_keyed_convergence(self, operation)
+            raise
+
+        complete_operation_transaction(operation)
+        operation.committed = True
+
+
 AsyncSessionLocal = async_sessionmaker(
     bind=engine,
     autoflush=False,
     expire_on_commit=False,
-    class_=AsyncSession,
+    class_=ProtocolAsyncSession,
 )
 
 
@@ -332,13 +481,26 @@ async def drop_db() -> None:
 
 
 async def get_session() -> AsyncGenerator[AsyncSession, None]:
-    async with AsyncSessionLocal() as session:
-        try:
-            yield session
+    """请求会话：写入事务由提交边界负责，会话生命周期由依赖自己收尾。
+
+    业务写请求在响应发出前由提交边界（``ProtocolAsyncSession.commit``）提交或回滚，
+    因此依赖退出阶段不能抢先提交，否则错误只能发生在响应已发出之后；读取请求没有
+    操作上下文，仍在此提交。会话始终由本依赖关闭，提交边界不接管关闭。
+    """
+    session = AsyncSessionLocal()
+    keep_open = False
+    try:
+        yield session
+        keep_open = session.info.get("operation") is not None
+        if not keep_open and session.in_transaction():
             await session.commit()
-        except Exception:
-            await session.rollback()
-            raise
+    except Exception:
+        keep_open = False
+        await session.rollback()
+        raise
+    finally:
+        if not keep_open:
+            await session.close()
 
 
 if __name__ == "__main__":

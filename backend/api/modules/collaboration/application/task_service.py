@@ -1,11 +1,11 @@
 from datetime import UTC, datetime
 
 import sqlalchemy as sa
-from fastapi import HTTPException
 
 from backend.api.modules.optimistic_lock.public import (
     snapshot_service,
 )
+from backend.application.errors import ApplicationError
 from backend.database.model import (
     CollaborationTaskModel,
     ProjectMemberModel,
@@ -152,21 +152,24 @@ class TaskService:
     ) -> CollaborationTaskModel:
         task = await session.get(CollaborationTaskModel, task_id)
         if not task or task.project_id != project_id:
-            raise HTTPException(
-                status_code=404,
+            raise ApplicationError(
+                "task_not_found",
+                404,
                 detail="Task not found in this project."
             )
 
         if task.status != "open":
-            raise HTTPException(
-                status_code=400,
+            raise ApplicationError(
+                "task_not_open",
+                400,
                 detail=f"Cannot cancel a task in {task.status} status."
             )
 
         # Check permission: creator or admin/owner
         if task.created_by_user_id != user_id and not is_admin_or_owner:
-            raise HTTPException(
-                status_code=403,
+            raise ApplicationError(
+                "task_permission_denied",
+                403,
                 detail="Only the creator or a project admin/owner can cancel this task."
             )
 
@@ -209,8 +212,9 @@ class TaskService:
         validate_task_assignee(assignee_mem)
 
         if not targets:
-            raise HTTPException(
-                status_code=400,
+            raise ApplicationError(
+                "invalid_task_targets",
+                400,
                 detail="At least one target node must be specified."
             )
 

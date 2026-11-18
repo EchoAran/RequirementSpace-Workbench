@@ -148,7 +148,7 @@ async def test_project_roles_and_permissions(test_db):
 
     # Write operation: POST actor
     res = client.post(f"/api/projects/{project_id}/actors?branch=feature/perm-editor", json={"name": "Editor Actor", "description": "Desc"})
-    assert res.status_code == 200
+    assert res.status_code == 200, res.text
 
     # 5. Test Viewer Access (Read only)
     client.cookies.clear()

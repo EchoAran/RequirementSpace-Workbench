@@ -4,8 +4,10 @@ import json
 import logging
 import time
 
-from fastapi import BackgroundTasks
 from sqlalchemy import select
+
+from backend.application.errors import ApplicationError
+from backend.application.background import BackgroundTaskScheduler
 
 from backend.core.detectors.issue_context_loader import (
     IssueProjectContext,
@@ -76,7 +78,7 @@ logger = get_logger(__name__)
 class PerceptionJobExecutor:
     async def _schedule_perception_job(
         self,
-        background_tasks: BackgroundTasks,
+        background_tasks: BackgroundTaskScheduler,
         session,
         job_id: int,
     ) -> None:
@@ -366,6 +368,8 @@ class PerceptionJobExecutor:
                     start_time,
                 )
 
+            except ApplicationError:
+                raise
             except Exception as error:
                 await self._handle_job_failure(
                     job_id,

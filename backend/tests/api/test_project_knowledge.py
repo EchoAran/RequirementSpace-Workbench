@@ -4,7 +4,6 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 # Configure key before import
 if "LLM_CONFIG_ENCRYPTION_KEY" not in os.environ:
@@ -20,16 +19,14 @@ from backend.database.model import (
 )
 from backend.main import app
 
-DATABASE_URL = "sqlite+aiosqlite:///:memory:"
-
 
 @pytest.fixture
-async def knowledge_test_db():
+async def knowledge_test_db(tmp_path):
+    # 上传后的后台转换任务会另开 session；文件库让请求 session 与后台任务
+    # 各自持有独立连接，避免共享内存连接上的事务互相嵌套。
     engine = create_async_engine(
-        DATABASE_URL,
+        f"sqlite+aiosqlite:///{tmp_path / 'project_knowledge.db'}",
         echo=False,
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
     )
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)

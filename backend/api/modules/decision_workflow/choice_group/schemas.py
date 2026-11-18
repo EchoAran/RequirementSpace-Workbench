@@ -1,54 +1,19 @@
-from datetime import datetime
-
 from pydantic import Field
 
 from backend.api.base_schema import CamelModel
+from backend.api.modules.decision_workflow.choice_group.application.contracts import (
+    ChoiceActionResult,
+    ChoiceGroupResult,
+    ChoiceResult,
+)
 
 
-class ChoiceResponse(CamelModel):
-    id: int
-    choice_group_id: int
-    title: str
-    rationale: str
-    status: str
-    patch: dict
-    impact_preview: dict | None = None
-    # Phase 1: generation choice 扩展字段
-    payload: dict | None = None
-    draft_type: str | None = None
-    apply_mode: str = "patch"
-    preview: dict | None = None
-    score: dict | None = None
-    error: dict | None = None
-    strategy_id: str | None = None
-    strategy_label: str | None = None
-    created_at: datetime
-    updated_at: datetime
+class ChoiceResponse(ChoiceResult, CamelModel):
+    pass
 
 
-class ChoiceGroupResponse(CamelModel):
-    id: int
-    project_id: str
-    slot_id: int | None = None
-    status: str
-    selection_mode: str
-    source_type: str | None = None
-    source_id: str | None = None
-    issue_code: str | None = None
-    issue_id: str | None = None
-    stage: str | None = None
-    target: dict | None = None
-    context_hash: str | None = None
-    # Phase 1: generation choice group 扩展
-    generation_type: str | None = None
-    origin_endpoint: str | None = None
-    candidate_count: int | None = None
-    success_count: int | None = None
-    failure_count: int | None = None
-    status_detail: dict | None = None
+class ChoiceGroupResponse(ChoiceGroupResult, CamelModel):
     choices: list[ChoiceResponse] = []
-    created_at: datetime
-    updated_at: datetime
 
 
 class ProjectChoiceGroupsResponse(CamelModel):
@@ -56,18 +21,8 @@ class ProjectChoiceGroupsResponse(CamelModel):
     choice_groups: list[ChoiceGroupResponse]
 
 
-class ChoiceActionResponse(CamelModel):
+class ChoiceActionResponse(ChoiceActionResult, CamelModel):
     """采纳/拒绝 choice 的响应。extends 旧版以兼容 issue repair 的回归验证字段。"""
-    message: str
-    choice_id: int
-    status: str
-    resolved_issue_ids: list[str] = Field(default_factory=list)
-    remaining_issue_ids: list[str] = Field(default_factory=list)
-    new_issue_ids: list[str] = Field(default_factory=list)
-    partially_resolved: bool = False
-    # Phase 1: generation choice 扩展
-    is_stale: bool = False
-    stale_reason: str | None = None
     apply_behavior: str | None = Field(
         default=None,
         description="采纳行为: overwrite | append | merge",
@@ -76,8 +31,6 @@ class ChoiceActionResponse(CamelModel):
         default=None,
         description="用户可读的行为说明，如'将替换现有的 3 名参与者'",
     )
-
-
 
 
 # === Phase 1: Generation Choice Group 专用 Schema ===

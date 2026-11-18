@@ -3,6 +3,14 @@ from backend.api.modules.project_lifecycle.application.creation_choice_service i
     ProjectCreationChoiceAdapter,
 )
 from backend.api.modules.project_lifecycle.application.creation_service import ProjectCreationService
+from backend.api.modules.project_lifecycle.application.member_commands import (
+    AddProjectMemberCommand,
+    ProjectMemberCommands,
+    ProjectMemberRemovalResult,
+    ProjectMemberResult,
+    RemoveProjectMemberCommand,
+    UpdateProjectMemberCommand,
+)
 from backend.api.modules.project_lifecycle.application.project_service import ProjectService
 from backend.api.modules.project_lifecycle.schemas.project import (
     ConfirmationStatusEnum,
@@ -10,10 +18,16 @@ from backend.api.modules.project_lifecycle.schemas.project import (
 )
 
 __all__ = [
+    "AddProjectMemberCommand",
     "ConfirmationStatusEnum",
     "DraftRegenerateRequest",
     "ProjectCreationChoiceAdapter",
     "ProjectCreationService",
     "ProjectDetailResponse",
+    "ProjectMemberCommands",
+    "ProjectMemberRemovalResult",
+    "ProjectMemberResult",
     "ProjectService",
+    "RemoveProjectMemberCommand",
+    "UpdateProjectMemberCommand",
 ]

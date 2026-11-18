@@ -5,6 +5,7 @@ import logging
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.application.errors import ApplicationError
 from backend.api.modules.decision_workflow.ports.ports import (
     BaseGenerationChoiceAdapter,
     CandidateContext,
@@ -69,6 +70,8 @@ class FlowRefinementChoiceAdapter(BaseGenerationChoiceAdapter):
                 workspace_id=context.workspace_id,
                 source_finding_id=target.get("source_finding_id"),
             )
+        except ApplicationError:
+            raise
         except Exception as error:
             emit_how_lifecycle_event(
                 FLOW_REFINEMENT_FAILED,
@@ -149,6 +152,8 @@ class FlowRefinementChoiceAdapter(BaseGenerationChoiceAdapter):
                 workspace_id=workspace_id,
                 expected_workspace_version=expected_version,
             )
+        except ApplicationError:
+            raise
         except Exception as error:
             emit_how_lifecycle_event(
                 FLOW_REFINEMENT_FAILED,

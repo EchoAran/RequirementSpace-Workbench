@@ -11,9 +11,9 @@ from backend.api.modules.decision_workflow.public import (
 from backend.api.modules.requirements_core.flow_refinement.schemas import (
     FlowRefinementRequest,
 )
-from backend.api.modules.version_control.dependencies import reject_commit_write
+from backend.api.dependencies.version_control import reject_commit_write
+from backend.api.dependencies.version_control import map_branch_error
 from backend.api.modules.version_control.public import (
-    map_branch_error,
     resolve_branch_context,
 )
 from backend.database.database import get_session

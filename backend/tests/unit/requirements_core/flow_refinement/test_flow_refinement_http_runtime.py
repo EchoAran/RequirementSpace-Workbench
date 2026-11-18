@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from backend.api.dependencies.auth import get_current_user
 from backend.api.dependencies.ownership import require_project_member
 from backend.api.modules.decision_workflow.choice_group.application.choice_service import ChoiceService
+from backend.api.modules.decision_workflow.choice_group.application.contracts import AcceptChoiceCommand
 from backend.api.modules.decision_workflow.candidate_generation.application.generation_choice_service import GenerationChoiceService
 from backend.api.modules.project_configuration.application.generation_strategy_config_service import DEFAULT_STRATEGIES
 from backend.api.modules.requirements_core.flow_refinement.application.choice_adapter import FlowRefinementChoiceAdapter
@@ -180,7 +181,14 @@ async def test_http_generation_through_real_generator_then_choice_acceptance(run
             assert {choice.strategy_id for choice in choices} == {"balanced", "comprehensive"}
             assert choices[0].payload["source_finding_id"] == "finding-1"
             assert await FlowRefinementChoiceAdapter().is_context_stale(choices[0], space.session) == (False, None)
-            accepted = await ChoiceService().accept_choice(space.project.id, choices[0].id, space.session, workspace_id=space.workspace.id)
+            accepted = await ChoiceService().accept_choice(
+                AcceptChoiceCommand(
+                    project_id=space.project.id,
+                    choice_id=choices[0].id,
+                    workspace_id=space.workspace.id,
+                ),
+                space.session,
+            )
             assert accepted.status == "accepted"
             assert (await space.session.get(ChoiceGroupModel, choices[0].choice_group_id)).status == "resolved"
             assert choices[1].status == "rejected"
@@ -227,7 +235,14 @@ async def test_http_model_failure_remains_failed_not_empty_success(runtime_space
             assert regenerated["status"] == "open"
             assert regenerated["failure_count"] == 0
             assert regenerated["choices"][0]["payload"]["done_empty"] is True
-            accepted = await ChoiceService().accept_choice(space.project.id, regenerated["choices"][0]["id"], space.session, workspace_id=space.workspace.id)
+            accepted = await ChoiceService().accept_choice(
+                AcceptChoiceCommand(
+                    project_id=space.project.id,
+                    choice_id=regenerated["choices"][0]["id"],
+                    workspace_id=space.workspace.id,
+                ),
+                space.session,
+            )
             assert accepted.status == "accepted"
             assert (await space.session.execute(select(func.count()).select_from(FlowStepModel))).scalar_one() == 2
     finally:

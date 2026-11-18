@@ -134,7 +134,7 @@ def _resolve_candidate_strategy(
         )
 
     strategy_id = _strategy_for_index(index)
-    from backend.api.modules.project_configuration.application.generation_strategy_config_service import (
+    from backend.api.modules.project_configuration.public import (
         DEFAULT_STRATEGIES,
     )
     default = next(
@@ -410,7 +410,7 @@ class GenerationChoiceService:
             workspace_id=workspace_id,
             get_adapter=get_adapter,
             run_candidate_generation=run_candidate_generation,
-            build_choice_group_response=_build_choice_group_response,
+            build_choice_group_response=build_choice_group_response,
             logger=logger,
             large_batch_threshold=LARGE_SCENARIO_BATCH_THRESHOLD,
             timeout_feature_batch_size=SCENARIO_TIMEOUT_FEATURE_BATCH_SIZE,
@@ -519,7 +519,7 @@ class GenerationChoiceService:
             select(ChoiceModel).where(ChoiceModel.choice_group_id == group.id)
         )
         all_choices = list(all_choices_res.scalars().all())
-        return _build_choice_group_response(group, all_choices)
+        return build_choice_group_response(group, all_choices)
 
     @staticmethod
     async def _load_regeneratable_choice(project_id, choice_id, session):
@@ -566,7 +566,7 @@ class GenerationChoiceService:
                 strategy_instruction = strat_item.instruction
 
         if not strategy_label:
-            from backend.api.modules.project_configuration.application.generation_strategy_config_service import (
+            from backend.api.modules.project_configuration.public import (
                 DEFAULT_STRATEGIES,
             )
             default_item = next((s for s in DEFAULT_STRATEGIES if s["id"] == strategy_id), None)
@@ -692,7 +692,7 @@ def get_generation_choice_applier() -> GenerationChoiceApplier:
 # 内部辅助
 # ═══════════════════════════════════════════════
 
-def _build_choice_group_response(
+def build_choice_group_response(
     group: ChoiceGroupModel,
     choices: list[ChoiceModel],
     project_public_id: str | None = None,

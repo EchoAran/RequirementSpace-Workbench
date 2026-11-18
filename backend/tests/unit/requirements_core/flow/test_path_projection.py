@@ -211,7 +211,7 @@ def test_disconnected_cycle_component_path_projection():
 
 async def test_path_projection_service_workspace_scoping():
     """Verify PathProjectionService enforces workspace_id boundaries on flow and components."""
-    from fastapi import HTTPException
+    from backend.application.errors import ApplicationError
     from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
     from sqlalchemy.orm import sessionmaker
     from sqlalchemy.pool import StaticPool
@@ -289,13 +289,15 @@ async def test_path_projection_service_workspace_scoping():
         assert resp.paths[0].step_ids == [s1.id, s2.id]
 
         # 2. Querying with mismatching workspace_id raises 404
-        with pytest.raises(HTTPException) as exc_info:
+        with pytest.raises(ApplicationError) as exc_info:
             await service.get_path_projections(
                 project_id=project.id,
                 flow_id=flow1.id,
                 session=session,
                 workspace_id=ws2.id,
             )
+        assert exc_info.value.code == "flow_not_found"
         assert exc_info.value.status_code == 404
+        assert exc_info.value.detail == "Flow not found"
 
     await engine.dispose()

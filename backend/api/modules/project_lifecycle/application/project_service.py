@@ -748,10 +748,21 @@ class ProjectService:
             user_id=user_id,
         )
 
-        _branch_obj, ws_obj, _perms = await _resolve_branch_context(
+        branch_obj, ws_obj, _perms = await _resolve_branch_context(
             session, project_id, branch_ref, user_id
         )
         ws_id = ws_obj.id
+        model_revision = ws_obj.model_revision
+        head_commit_public_id = None
+        if branch_obj.head_commit_id is not None:
+            from backend.database.model import RequirementCommitModel
+
+            head_commit = await session.get(
+                RequirementCommitModel, branch_obj.head_commit_id
+            )
+            if head_commit is not None:
+                head_commit_public_id = head_commit.public_id
+        activity_cursor = f"workspace:{branch_obj.public_id}:{ws_obj.activity_sequence}"
 
         finding_service = FindingService()
         findings_dict = await finding_service.list_all_findings_views(
@@ -791,4 +802,67 @@ class ProjectService:
             ),
             choice_groups=choice_groups,
             stage_progress=stage_progress_dict,
+            model_revision=model_revision,
+            head_commit_public_id=head_commit_public_id,
+            activity_cursor=activity_cursor,
+        )
+
+    async def list_activity_events(
+        self,
+        project_id: int,
+        session: AsyncSession,
+        branch_ref: str | None,
+        user_id: int,
+        after: str | None,
+        limit: int,
+    ):
+        from sqlalchemy import select
+
+        from backend.api.modules.project_lifecycle.schemas.project import (
+            ActivityEventResponse,
+            ActivityFeedResponse,
+        )
+        from backend.database.model import ActivityEventModel
+
+        branch_obj, ws_obj, _perms = await _resolve_branch_context(
+            session, project_id, branch_ref, user_id
+        )
+        sequence = 0
+        if after:
+            parts = after.split(":")
+            if len(parts) != 3 or parts[0] != "workspace" or parts[1] != branch_obj.public_id:
+                raise ValueError("invalid_activity_cursor")
+            sequence = int(parts[2])
+
+        rows = (
+            await session.execute(
+                select(ActivityEventModel)
+                .where(
+                    ActivityEventModel.scope_type == "workspace",
+                    ActivityEventModel.scope_id == ws_obj.id,
+                    ActivityEventModel.sequence > sequence,
+                )
+                .order_by(ActivityEventModel.sequence)
+                .limit(limit)
+            )
+        ).scalars().all()
+        events = [
+            ActivityEventResponse(
+                sequence=row.sequence,
+                cursor=f"workspace:{branch_obj.public_id}:{row.sequence}",
+                event_type=row.event_type,
+                actor_user_id=row.actor_user_id,
+                resource_refs=row.resource_refs or [],
+                requires_projection=row.requires_projection,
+                audit_log_id=row.audit_log_id,
+                receipt_id=row.receipt_id,
+                created_at=row.created_at.isoformat() if row.created_at else "",
+            )
+            for row in rows
+        ]
+        next_sequence = events[-1].sequence if events else sequence
+        return ActivityFeedResponse(
+            events=events,
+            next_cursor=f"workspace:{branch_obj.public_id}:{next_sequence}",
+            model_revision=ws_obj.model_revision,
         )

@@ -11,6 +11,9 @@ from sqlalchemy.pool import StaticPool
 from backend.api.modules.decision_workflow.choice_group.application.choice_service import (
     ChoiceService,
 )
+from backend.api.modules.decision_workflow.choice_group.application.contracts import (
+    AcceptChoiceCommand,
+)
 from backend.api.modules.decision_workflow.ports.ports import CandidateContext
 from backend.api.modules.requirements_core.domain_rule.application.choice_adapter import (
     RuleGenerationChoiceAdapter,
@@ -332,11 +335,13 @@ async def test_p0_3_choice_service_blocks_force_for_stale_p3_candidates(session_
         # Attempt to accept with force=True
         # Because generation_type is 'flow', force=True must NOT bypass stale validation!
         resp = await choice_service.accept_choice(
-            project_id=project_id,
-            choice_id=choice.id,
-            session=session,
-            force=True,
-                         workspace_id=workspace_id,
+            AcceptChoiceCommand(
+                project_id=project_id,
+                choice_id=choice.id,
+                workspace_id=workspace_id,
+                force=True,
+            ),
+            session,
         )
         assert resp.is_stale is True, "force=True must NOT bypass stale check for flow candidates"
         assert resp.message == "choice_context_stale"

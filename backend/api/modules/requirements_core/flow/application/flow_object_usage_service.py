@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import HTTPException
+from backend.application.errors import ApplicationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -43,7 +43,7 @@ class FlowObjectUsageService:
             FlowObjectUsageResponse containing the projection items.
 
         Raises:
-            HTTPException: 404 if flow is not found.
+            ApplicationError: 404 if flow is not found.
         """
         flow_stmt = select(FlowModel).where(
             FlowModel.id == flow_id,
@@ -52,7 +52,7 @@ class FlowObjectUsageService:
         )
         flow_res = await session.execute(flow_stmt)
         if not flow_res.scalar_one_or_none():
-            raise HTTPException(status_code=404, detail="Flow not found")
+            raise ApplicationError("flow_not_found", 404, detail="Flow not found")
 
         steps_stmt = (
             select(FlowStepModel)

@@ -1,6 +1,8 @@
 """
-Version Control FastAPI Dependencies.
-提供写接口的历史提交只读保护依赖。
+Version Control HTTP 适配依赖。
+
+只服务 HTTP 路由：拒绝未显式提供 commit_id 的历史提交写入、把分支异常映射为 HTTP 响应。
+业务侧使用 backend.application.access.resolve_branch_access。
 """
 import json
 from typing import Any

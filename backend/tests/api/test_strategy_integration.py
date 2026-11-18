@@ -4,7 +4,6 @@ import backend.tests.test_generation_choice_adapters  # noqa: F401
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 from backend.api.modules.decision_workflow.candidate_generation.application.generation_choice_service import (
     GenerationCandidate,
@@ -30,9 +29,6 @@ from backend.database.model import (
     UserModel,
 )
 
-DATABASE_URL = "sqlite+aiosqlite:///:memory:"
-
-
 async def _mock_gen(self, context):
     return GenerationCandidate(
         title=f"{context.strategy_label} 方案",
@@ -47,12 +43,11 @@ async def _mock_gen(self, context):
 
 
 @pytest.fixture
-async def test_db():
+async def test_db(tmp_path):
+    # 用例会同时持有多个 session；文件库让各 session 使用独立连接。
     engine = create_async_engine(
-        DATABASE_URL,
+        f"sqlite+aiosqlite:///{tmp_path / 'strategy_integration.db'}",
         echo=False,
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
     )
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)

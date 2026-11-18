@@ -70,7 +70,8 @@ async def update_user_requirements(
     session: AsyncSession = Depends(get_session),
     owned_project: ProjectModel = Depends(require_owned_project)
 ):
-    from backend.api.modules.version_control.public import map_branch_error, resolve_branch_context
+    from backend.api.dependencies.version_control import map_branch_error
+    from backend.api.modules.version_control.public import resolve_branch_context
     try:
         _branch_obj, ws_obj, perms = await session.run_sync(
             lambda s: resolve_branch_context(s, owned_project.id, branch, actor.user_id)
@@ -119,7 +120,8 @@ async def refine_user_requirements(
     llm_ctx=Depends(get_llm_context),
     owned_project: ProjectModel = Depends(require_owned_project)
 ):
-    from backend.api.modules.version_control.public import map_branch_error, resolve_branch_context
+    from backend.api.dependencies.version_control import map_branch_error
+    from backend.api.modules.version_control.public import resolve_branch_context
     try:
         _branch_obj, ws_obj, perms = await session.run_sync(
             lambda s: resolve_branch_context(s, owned_project.id, branch, actor.user_id)

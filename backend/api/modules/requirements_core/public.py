@@ -2,6 +2,7 @@ from backend.api.modules.requirements_core.actor.application.actor_generation_se
 from backend.api.modules.requirements_core.actor.application.actor_service import ActorService
 from backend.api.modules.requirements_core.actor.application.choice_adapter import ActorGenerationChoiceAdapter
 from backend.api.modules.requirements_core.actor.schemas import ActorCreateRequest, ActorUpdateRequest
+from backend.api.modules.requirements_core.application.patch_engine import GraphPatchEngine
 from backend.api.modules.requirements_core.business_object.application.business_object_service import (
     BusinessObjectService,
 )
@@ -48,6 +49,15 @@ from backend.api.modules.requirements_core.flow_refinement.public import (
     FlowRefinementChoiceAdapter,
     FlowRefinementService,
 )
+from backend.api.modules.requirements_core.node_status.application.commands import (
+    BatchNodeStatusResult,
+    NodeStatusCommands,
+    NodeStatusResult,
+)
+from backend.api.modules.requirements_core.node_status.application.confirmation_service import (
+    BatchUpdateNodeStatusCommand,
+    UpdateNodeStatusCommand,
+)
 from backend.api.modules.requirements_core.ports import (
     get_notifier,
 )
@@ -71,7 +81,10 @@ from backend.api.modules.requirements_core.scenario.schemas import (
     ACUpdateRequest,
 )
 from backend.api.modules.requirements_core.scope.application.choice_adapter import ScopeGenerationChoiceAdapter
-from backend.api.modules.requirements_core.scope.application.scope_generation_service import ScopeGenerationService
+from backend.api.modules.requirements_core.scope.application.scope_generation_service import (
+    ScopeGenerationInput,
+    ScopeGenerationService,
+)
 
 __all__ = [
     "ACCreateRequest",
@@ -99,6 +112,8 @@ __all__ = [
     "BusinessObjectCreateRequest",
     "BusinessObjectResponse",
     "BusinessObjectService",
+    "BatchNodeStatusResult",
+    "BatchUpdateNodeStatusCommand",
     "BusinessObjectUpdateRequest",
     "DomainRuleCreateRequest",
     "DomainRuleListResponse",
@@ -118,6 +133,9 @@ __all__ = [
     "FlowRefinementService",
     "FlowService",
     "FlowUpdateRequest",
+    "GraphPatchEngine",
+    "NodeStatusCommands",
+    "NodeStatusResult",
     "RuleGenerationChoiceAdapter",
     "RuleGenerationService",
     "RuleLinkCreateRequest",
@@ -129,6 +147,8 @@ __all__ = [
     "ScenarioGenerationService",
     "ScenarioService",
     "ScopeGenerationChoiceAdapter",
+    "ScopeGenerationInput",
     "ScopeGenerationService",
+    "UpdateNodeStatusCommand",
     "get_notifier",
 ]

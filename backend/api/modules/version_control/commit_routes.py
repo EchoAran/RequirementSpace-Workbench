@@ -5,6 +5,7 @@ Version Control Commit REST API Routes.
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.application.errors import ApplicationError
 from backend.api.dependencies.auth import get_current_user
 from backend.api.dependencies.ownership import require_project_member
 from backend.api.modules.version_control.application import commit_service
@@ -131,7 +132,7 @@ async def list_commits(
             )
         )
     except (ValueError, PermissionError) as error:
-        from backend.api.modules.version_control.public import map_branch_error
+        from backend.api.dependencies.version_control import map_branch_error
         raise map_branch_error(error)
 
 
@@ -208,8 +209,10 @@ async def revert_commit(
         raise HTTPException(status_code=403, detail=str(error))
     except (ValueError, PermissionError) as error:
         await session.rollback()
-        from backend.api.modules.version_control.public import map_branch_error
+        from backend.api.dependencies.version_control import map_branch_error
         raise map_branch_error(error)
+    except ApplicationError:
+        raise
     except Exception as error:
         await session.rollback()
         raise HTTPException(status_code=400, detail=str(error))

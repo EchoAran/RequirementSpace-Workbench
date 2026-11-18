@@ -29,6 +29,10 @@ from backend.api.modules.decision_workflow.candidate_generation.application.gene
     run_candidate_generation,
 )
 from backend.api.modules.decision_workflow.choice_group.application.choice_service import ChoiceService
+from backend.api.modules.decision_workflow.choice_group.application.contracts import (
+    AcceptChoiceCommand,
+    DiscardChoiceGroupCommand,
+)
 from backend.database.model import Base, BranchWorkspaceModel, RequirementBranchModel, ChoiceGroupModel, ChoiceModel, ProjectModel
 
 # ═══════════════════════════════════════════════════════════════════
@@ -463,10 +467,12 @@ class TestGenerationChoiceService:
 
         choice_service = ChoiceService()
         accept_result = await choice_service.accept_choice(
-            project_id=seeded_project,
-            workspace_id=seeded_workspace,
-            choice_id=choice_id,
-            session=db_session,
+            AcceptChoiceCommand(
+                project_id=seeded_project,
+                workspace_id=seeded_workspace,
+                choice_id=choice_id,
+            ),
+            db_session,
         )
         assert accept_result.status == "accepted"
 
@@ -509,9 +515,12 @@ class TestGenerationChoiceService:
 
         choice_service = ChoiceService()
         discard_result = await choice_service.discard_choice_group(
-            project_id=seeded_project,
-            group_id=group_id,
-            session=db_session,
+            DiscardChoiceGroupCommand(
+                project_id=seeded_project,
+                group_id=group_id,
+                workspace_id=seeded_workspace,
+            ),
+            db_session,
         )
         assert discard_result.status == "discarded"
 
@@ -549,10 +558,12 @@ class TestStaleDetection:
         monkeypatch.setattr(TestActorGenerationChoiceAdapter, "is_context_stale", stale_check)
         group = await db_session.get(ChoiceGroupModel, result["id"])
         response = await ChoiceService().accept_choice(
-            project_id=seeded_project,
-            workspace_id=seeded_workspace,
-            choice_id=choice_id,
-            session=db_session,
+            AcceptChoiceCommand(
+                project_id=seeded_project,
+                workspace_id=seeded_workspace,
+                choice_id=choice_id,
+            ),
+            db_session,
         )
         stale_check.assert_awaited_once()
         assert response.is_stale is True
@@ -583,11 +594,13 @@ class TestStaleDetection:
         monkeypatch.setattr(TestActorGenerationChoiceAdapter, "is_context_stale", stale_check)
         choice_service = ChoiceService()
         accept_result = await choice_service.accept_choice(
-            project_id=seeded_project,
-            workspace_id=seeded_workspace,
-            choice_id=choice_id,
-            session=db_session,
-            force=True,
+            AcceptChoiceCommand(
+                project_id=seeded_project,
+                workspace_id=seeded_workspace,
+                choice_id=choice_id,
+                force=True,
+            ),
+            db_session,
         )
         assert accept_result.status == "accepted"
         assert accept_result.is_stale is False

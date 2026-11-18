@@ -18,7 +18,7 @@ from backend.api.modules.collaboration.schemas.tasks import (
     UserTaskResponse,
 )
 from backend.api.modules.optimistic_lock.public import NodeSnapshotService
-from backend.api.modules.optimistic_lock.snapshot_service import KIND_TO_MODEL
+from backend.api.modules.optimistic_lock.public import KIND_TO_MODEL
 from backend.database.database import get_session
 from backend.database.model import (
     CollaborationTaskModel,

@@ -440,10 +440,19 @@ async def test_scope_generation_draft_workspace_scoping(async_db_session, seeded
         create_branch,
     )
     from backend.api.modules.version_control.schemas import BranchCreateRequest
-    from backend.database.model import BranchWorkspaceModel
+    from backend.database.model import BranchWorkspaceModel, FeatureModel
 
     await async_db_session.run_sync(lambda s: initialize_project_version_control(s, seeded_project))
     b_feat = await async_db_session.run_sync(lambda s: create_branch(s, seeded_project.id, BranchCreateRequest(name="feature/scope-draft-ws"), user_id=seeded_project.owner_user_id))
+    async_db_session.add(
+        FeatureModel(
+            project_id=seeded_project.id,
+            workspace_id=b_feat.workspace_id,
+            name="Scope Feature",
+            description="",
+        )
+    )
+    await async_db_session.flush()
 
 
     svc = ScopeGenerationService()
@@ -459,6 +468,7 @@ async def test_scope_generation_draft_workspace_scoping(async_db_session, seeded
             branch_name=b_feat.name,
             head_commit_id=b_feat.head_commit_id,
             workspace_id=b_feat.workspace_id,
+            commit_stage=async_db_session.commit,
         )
 
     # 校验 BranchWorkspaceModel.kano_status 更新为 "missing" (表示草稿就绪)

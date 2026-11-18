@@ -15,7 +15,7 @@ from backend.api.modules.ai_interaction.ai_add.schemas import (
     AIAddSessionMessagesResponse,
     AIAddSessionResponse,
 )
-from backend.api.modules.version_control.dependencies import reject_commit_write
+from backend.api.dependencies.version_control import reject_commit_write
 from backend.database.database import get_session
 from backend.database.model import AIAddSessionModel, GenerativeDraftModel, UserModel
 
@@ -101,7 +101,7 @@ async def create_ai_add_session(
         if error_str == "insufficient_project_role":
             raise HTTPException(status_code=403, detail="insufficient_project_role")
         if error_str.startswith(("Branch ", "BranchWorkspace ")):
-            from backend.api.modules.version_control.public import map_branch_error
+            from backend.api.dependencies.version_control import map_branch_error
             raise map_branch_error(error)
         if _is_known_error(error_str):
             raise HTTPException(status_code=400, detail=error_str)
@@ -173,7 +173,7 @@ async def send_ai_add_message(
         if error_str == "session_not_found":
             raise HTTPException(status_code=404, detail="session_not_found")
         if error_str.startswith(("Branch ", "BranchWorkspace ")):
-            from backend.api.modules.version_control.public import map_branch_error
+            from backend.api.dependencies.version_control import map_branch_error
             raise map_branch_error(error)
         if _is_known_error(error_str):
             raise HTTPException(status_code=400, detail=error_str)
@@ -207,7 +207,7 @@ async def generate_ai_add_draft(
         if error_str.startswith("session_not_found"):
             raise HTTPException(status_code=404, detail=error_str)
         if error_str.startswith(("Branch ", "BranchWorkspace ")):
-            from backend.api.modules.version_control.public import map_branch_error
+            from backend.api.dependencies.version_control import map_branch_error
             raise map_branch_error(error)
         if _is_known_error(error_str):
             raise HTTPException(status_code=400, detail=error_str)
@@ -232,7 +232,8 @@ async def confirm_ai_add_draft(
     commit_guard: None = Depends(reject_commit_write),
 ):
     """Confirm and persist a generated draft."""
-    from backend.api.modules.version_control.public import map_branch_error, resolve_branch_context
+    from backend.api.dependencies.version_control import map_branch_error
+    from backend.api.modules.version_control.public import resolve_branch_context
     try:
         _branch_obj, ws_obj, perms = await db_session.run_sync(
             lambda s: resolve_branch_context(s, draft.project_id, branch, user.id)
@@ -260,7 +261,7 @@ async def confirm_ai_add_draft(
         if error_str == "draft_not_found":
             raise HTTPException(status_code=404, detail="draft_not_found")
         if error_str.startswith(("Branch ", "BranchWorkspace ")):
-            from backend.api.modules.version_control.public import map_branch_error
+            from backend.api.dependencies.version_control import map_branch_error
             raise map_branch_error(error)
         if _is_known_error(error_str):
             raise HTTPException(status_code=400, detail=error_str)

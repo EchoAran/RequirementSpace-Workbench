@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from fastapi import HTTPException
+from backend.application.errors import ApplicationError
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -80,13 +80,13 @@ class FlowTransitionService:
             Created FlowTransitionResponse.
 
         Raises:
-            HTTPException: If steps are not found, or cross-boundary rules are violated.
+            ApplicationError: If steps are not found, or cross-boundary rules are violated.
         """
         # Validate no direct self-loops
         try:
             validate_no_self_loop(request.source_step_id, request.target_step_id)
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise ApplicationError("invalid_flow_transition", 400, detail=str(exc)) from exc
 
         # Verify flow exists in project and workspace
         flow_stmt = select(FlowModel).where(
@@ -97,8 +97,9 @@ class FlowTransitionService:
         flow_res = await session.execute(flow_stmt)
         flow = flow_res.scalar_one_or_none()
         if not flow:
-            raise HTTPException(
-                status_code=404,
+            raise ApplicationError(
+                "flow_not_found",
+                404,
                 detail=f"Flow {flow_id} not found in project {project_id}",
             )
 
@@ -115,13 +116,15 @@ class FlowTransitionService:
         target_step = steps.get(request.target_step_id)
 
         if not source_step:
-            raise HTTPException(
-                status_code=404,
+            raise ApplicationError(
+                "flow_step_not_found",
+                404,
                 detail=f"Source step {request.source_step_id} not found",
             )
         if not target_step:
-            raise HTTPException(
-                status_code=404,
+            raise ApplicationError(
+                "flow_step_not_found",
+                404,
                 detail=f"Target step {request.target_step_id} not found",
             )
 
@@ -139,7 +142,7 @@ class FlowTransitionService:
                 expected_workspace_id=workspace_id,
             )
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise ApplicationError("invalid_flow_transition", 400, detail=str(exc)) from exc
 
         # Check for duplicate edge
         dup_stmt = select(FlowTransitionModel).where(
@@ -149,8 +152,9 @@ class FlowTransitionService:
         )
         dup_res = await session.execute(dup_stmt)
         if dup_res.scalar_one_or_none():
-            raise HTTPException(
-                status_code=409,
+            raise ApplicationError(
+                "flow_transition_exists",
+                409,
                 detail=f"Transition from step {request.source_step_id} to {request.target_step_id} already exists",
             )
 
@@ -166,8 +170,9 @@ class FlowTransitionService:
             found_rule_ids = set(rule_res.scalars().all())
             missing_rules = rule_set - found_rule_ids
             if missing_rules:
-                raise HTTPException(
-                    status_code=400,
+                raise ApplicationError(
+                    "flow_rule_not_found",
+                    400,
                     detail=f"Rules {missing_rules} not found in project or workspace",
                 )
 
@@ -194,7 +199,7 @@ class FlowTransitionService:
             try:
                 validate_transition_position(request.position)
             except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
+                raise ApplicationError("invalid_flow_transition", 400, detail=str(exc)) from exc
 
             target_pos = min(request.position, len(siblings))
             if any(s.position == target_pos for s in siblings):
@@ -281,7 +286,7 @@ class FlowTransitionService:
             Updated FlowTransitionResponse.
 
         Raises:
-            HTTPException: 404 if not found, 409 on version conflict.
+            ApplicationError: 404 if not found, 409 on version conflict.
         """
         stmt = select(FlowTransitionModel).where(
             FlowTransitionModel.id == transition_id,
@@ -292,13 +297,16 @@ class FlowTransitionService:
         result = await session.execute(stmt)
         transition = result.scalar_one_or_none()
         if not transition:
-            raise HTTPException(status_code=404, detail="Flow transition not found")
+            raise ApplicationError(
+                "flow_transition_not_found", 404, detail="Flow transition not found"
+            )
 
         # Optimistic concurrency check
         if request.last_seen_updated_at is not None:
             if transition.updated_at and transition.updated_at != request.last_seen_updated_at:
-                raise HTTPException(
-                    status_code=409,
+                raise ApplicationError(
+                    "flow_transition_conflict",
+                    409,
                     detail="Transition has been modified by another operation",
                 )
 
@@ -315,7 +323,7 @@ class FlowTransitionService:
             try:
                 validate_transition_position(request.position)
             except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
+                raise ApplicationError("invalid_flow_transition", 400, detail=str(exc)) from exc
 
             # Fetch all siblings sharing source_step_id within the workspace
             sib_stmt = (
@@ -367,7 +375,7 @@ class FlowTransitionService:
                     request.rule_ids, workspace_id,
                 )
             except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
+                raise ApplicationError("invalid_flow_transition", 400, detail=str(exc)) from exc
 
         transition.updated_at = datetime.now(UTC)
         await session.flush()
@@ -407,7 +415,9 @@ class FlowTransitionService:
         res = await session.execute(stmt)
         transition = res.scalar_one_or_none()
         if not transition:
-            raise HTTPException(status_code=404, detail="Flow transition not found")
+            raise ApplicationError(
+                "flow_transition_not_found", 404, detail="Flow transition not found"
+            )
 
         target_uuid = transition.logical_uuid
 
@@ -470,7 +480,9 @@ class FlowTransitionService:
         res = await session.execute(stmt)
         transition = res.scalar_one_or_none()
         if not transition:
-            raise HTTPException(status_code=404, detail="Flow transition not found")
+            raise ApplicationError(
+                "flow_transition_not_found", 404, detail="Flow transition not found"
+            )
         return await self._build_response(transition, session)
 
     async def list_transitions(

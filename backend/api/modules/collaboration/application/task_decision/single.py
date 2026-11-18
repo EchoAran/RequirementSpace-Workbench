@@ -1,5 +1,4 @@
-from fastapi import HTTPException
-
+from backend.application.errors import ApplicationError
 from backend.database.model import ConfirmationStatus
 
 from .common import (
@@ -29,10 +28,11 @@ async def _supersede_changed_single_task(
         task_id=task.id,
         payload={"reason": "content_hash_mismatch"},
     )
+    # 任务失效必须在对客户端报冲突前持久化，属于该命令的显式分阶段提交。
     await session.commit()
-    raise HTTPException(
-        status_code=409,
-        detail="task_content_changed",
+    raise ApplicationError(
+        "task_content_changed",
+        409,
     )
 
 
@@ -119,8 +119,9 @@ async def decide_single_task(
         new_status = ConfirmationStatus.NEEDS_CONFIRMATION.value
         reason = "确认任务驳回"
     else:
-        raise HTTPException(
-            status_code=400,
+        raise ApplicationError(
+            "invalid_task_decision",
+            400,
             detail="Invalid decision. Must be approve or reject.",
         )
 

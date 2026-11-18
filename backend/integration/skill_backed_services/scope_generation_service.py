@@ -27,28 +27,19 @@ class SkillBackedScopeGenerationService(ScopeGenerationService):
 
     async def _generate_preview(
         self,
-        project_id: int,
+        generation_input,
         user_feedback: str | None,
-        session,
-        workspace_id: int,
     ) -> tuple[dict, dict]:
-        (
-            user_requirements,
-            _feature_nodes,
-            leaf_feature_nodes,
-        ) = await self._load_project_context(
-            project_id=project_id,
-            session=session,
-            workspace_id=workspace_id,
-        )
-
-        requirement_text = user_requirements
+        """纯生成核心：只消费已物化的输入，不访问数据库、不保存草稿。"""
+        requirement_text = generation_input.user_requirements
         if user_feedback:
             requirement_text = (
-                f"{user_requirements}\n\nUser feedback for regeneration:\n{user_feedback}"
+                f"{generation_input.user_requirements}\n\nUser feedback for regeneration:\n{user_feedback}"
             )
 
-        feature_tree = self._adapter.build_kano_feature_tree(leaf_feature_nodes)
+        feature_tree = self._adapter.build_kano_feature_tree(
+            generation_input.leaf_feature_nodes
+        )
         raw = await asyncio.to_thread(
             self._kano_skill.analyze,
             requirement_text,
@@ -57,23 +48,23 @@ class SkillBackedScopeGenerationService(ScopeGenerationService):
 
         scopes = self._adapter.to_current_scopes(
             kano_result=raw,
-            leaf_features=leaf_feature_nodes,
+            leaf_features=generation_input.leaf_feature_nodes,
         )
         scopes = self._normalize_generated_scopes(
             raw={"scopes": scopes},
-            leaf_feature_nodes=leaf_feature_nodes,
+            leaf_feature_nodes=generation_input.leaf_feature_nodes,
         )
 
         draft_payload = {
-            "project_id": project_id,
+            "project_id": generation_input.project_id,
             "scopes": scopes,
             "raw_kano": raw,
         }
 
         response_payload = self._build_response_payload(
-            project_id=project_id,
+            project_id=generation_input.project_id,
             draft_payload=draft_payload,
-            feature_nodes=leaf_feature_nodes,
+            feature_nodes=generation_input.leaf_feature_nodes,
         )
 
         return draft_payload, response_payload

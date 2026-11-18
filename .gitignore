@@ -80,6 +80,9 @@ test-results/
 Thumbs.db
 .codex/
 .agents/
+.workbuddy/
+.trae/
+.codebuddy/
 
 # Jupyter Notebook checkpoints
 .ipynb_checkpoints/

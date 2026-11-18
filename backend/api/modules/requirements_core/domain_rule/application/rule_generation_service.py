@@ -6,6 +6,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.application.errors import ApplicationError
 from backend.core.generators.rules_generator import (
     RulesGenerator,
     RulesGeneratorInput,
@@ -103,6 +104,8 @@ class RuleGenerationService:
                 user_feedback=user_feedback,
             )
             result = await self._rules_generator.generate(input_data)
+        except ApplicationError:
+            raise
         except Exception as error:
             emit_how_lifecycle_event(
                 RULE_DISCOVERY_FAILED,

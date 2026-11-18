@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.application.errors import ApplicationError
 from backend.api.dependencies.auth import get_current_user
 from backend.api.dependencies.llm import get_llm_context, llm_context_manager
 from backend.api.dependencies.ownership import (
@@ -32,8 +33,9 @@ from backend.api.modules.requirements_core.flow.schemas import (
     FlowUpdateRequest,
     PathProjectionResponse,
 )
-from backend.api.modules.version_control.dependencies import reject_commit_write
-from backend.api.modules.version_control.public import map_branch_error, resolve_branch_context
+from backend.api.dependencies.version_control import reject_commit_write
+from backend.api.dependencies.version_control import map_branch_error
+from backend.api.modules.version_control.public import resolve_branch_context
 from backend.database.database import get_session
 from backend.database.model import GenerativeDraftModel, ProjectModel, UserModel
 
@@ -86,6 +88,8 @@ async def create_flow(
         )
     except HTTPException:
         raise
+    except ApplicationError:
+        raise
     except Exception as error:
         raise HTTPException(
             status_code=500,
@@ -137,6 +141,8 @@ async def update_flow(
         )
     except HTTPException:
         raise
+    except ApplicationError:
+        raise
     except Exception as error:
         raise HTTPException(
             status_code=500,
@@ -181,6 +187,8 @@ async def delete_flow(
             detail=str(error),
         )
     except HTTPException:
+        raise
+    except ApplicationError:
         raise
     except Exception as error:
         raise HTTPException(
@@ -279,6 +287,8 @@ async def create_flow_step(
         )
     except HTTPException:
         raise
+    except ApplicationError:
+        raise
     except Exception as error:
         raise HTTPException(
             status_code=500,
@@ -326,6 +336,8 @@ async def reorder_flow_steps(
             detail=str(error),
         )
     except HTTPException:
+        raise
+    except ApplicationError:
         raise
     except Exception as error:
         raise HTTPException(
@@ -377,6 +389,8 @@ async def update_flow_step(
         )
     except HTTPException:
         raise
+    except ApplicationError:
+        raise
     except Exception as error:
         raise HTTPException(
             status_code=500,
@@ -423,6 +437,8 @@ async def delete_flow_step(
             detail=str(error),
         )
     except HTTPException:
+        raise
+    except ApplicationError:
         raise
     except Exception as error:
         raise HTTPException(
@@ -629,7 +645,7 @@ async def create_flow_generation_draft(
     commit_guard: None = Depends(reject_commit_write),
 ):
     owned_project = await require_project_member(request.project_id, user, session)
-    from backend.api.modules.version_control.application.branch_service import resolve_branch_context
+    from backend.api.modules.version_control.public import resolve_branch_context
     branch_obj, ws_obj, perms = await session.run_sync(
         lambda s: resolve_branch_context(s, owned_project.id, branch, user.id)
     )
@@ -703,7 +719,7 @@ async def confirm_flow_generation_draft(
     session: AsyncSession = Depends(get_session),
     commit_guard: None = Depends(reject_commit_write),
 ):
-    from backend.api.modules.version_control.application.branch_service import resolve_branch_context
+    from backend.api.modules.version_control.public import resolve_branch_context
     branch_obj, ws_obj, perms = await session.run_sync(
         lambda s: resolve_branch_context(s, draft.project_id, branch, user.id)
     )

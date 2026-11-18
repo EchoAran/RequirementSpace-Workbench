@@ -11,7 +11,7 @@ from backend.api.modules.diagnosis_quality.issue_repair.schemas import (
     IssueRepairDraftActionResponse,
     IssueRepairDraftResponse,
 )
-from backend.api.modules.version_control.dependencies import reject_commit_write
+from backend.api.dependencies.version_control import reject_commit_write
 from backend.database.database import get_session
 from backend.database.model import ProjectModel, UserModel
 
@@ -36,8 +36,8 @@ async def confirm_repair_draft(
     project: ProjectModel = Depends(require_project_member),
     commit_guard: None = Depends(reject_commit_write),
 ):
+    from backend.api.dependencies.version_control import map_branch_error
     from backend.api.modules.version_control.public import (
-        map_branch_error,
         resolve_branch_context,
     )
     try:
@@ -85,8 +85,8 @@ async def discard_repair_draft(
     project: ProjectModel = Depends(require_project_member),
     commit_guard: None = Depends(reject_commit_write),
 ):
+    from backend.api.dependencies.version_control import map_branch_error
     from backend.api.modules.version_control.public import (
-        map_branch_error,
         resolve_branch_context,
     )
     try:
@@ -130,8 +130,8 @@ async def regenerate_repair_draft(
     commit_guard: None = Depends(reject_commit_write),
 ):
     """Re-run AI solver for the old draft's issue and create a new draft."""
+    from backend.api.dependencies.version_control import map_branch_error
     from backend.api.modules.version_control.public import (
-        map_branch_error,
         resolve_branch_context,
     )
     try:

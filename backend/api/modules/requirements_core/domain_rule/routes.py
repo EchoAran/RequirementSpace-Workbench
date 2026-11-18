@@ -18,8 +18,9 @@ from backend.api.modules.requirements_core.domain_rule.schemas import (
     RuleLinkUpdateRequest,
     TargetRuleLinksUpdateRequest,
 )
-from backend.api.modules.version_control.dependencies import reject_commit_write
-from backend.api.modules.version_control.public import map_branch_error, resolve_branch_context
+from backend.api.dependencies.version_control import reject_commit_write
+from backend.api.dependencies.version_control import map_branch_error
+from backend.api.modules.version_control.public import resolve_branch_context
 from backend.database.database import get_session
 from backend.database.model import (
     DomainRuleModel,

@@ -31,6 +31,7 @@ from backend.database.model import (
     UserModel,
 )
 from backend.main import app
+from backend.tests.support.revision_client import AsyncRevisionClient
 
 
 @asynccontextmanager
@@ -65,13 +66,20 @@ async def env(monkeypatch):
         async def session_dependency():
             yield session
 
+        user_id = user.id
+
+        async def current_user_dependency():
+            # 请求间复用同一会话时，上一请求的回滚会让实例过期；按主键重新加载。
+            return await session.get(UserModel, user_id)
+
         overrides = dict(app.dependency_overrides)
         app.dependency_overrides[get_session] = session_dependency
-        app.dependency_overrides[get_current_user] = lambda: user
+        app.dependency_overrides[get_current_user] = current_user_dependency
         monkeypatch.setattr(ai_routes, "llm_context_manager", no_llm_configuration)
         monkeypatch.setattr(explain_routes, "llm_context_manager", no_llm_configuration)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
-                                     base_url="http://audit.test") as client:
+                                     base_url="http://audit.test") as raw_client:
+            client = AsyncRevisionClient(raw_client)
             yield SimpleNamespace(session=session, client=client, project=project, user=user, ws=workspaces)
         app.dependency_overrides.clear()
         app.dependency_overrides.update(overrides)
@@ -190,7 +198,7 @@ async def test_flow_update_rejects_foreign_workspace_feature(env):
     feature = FeatureModel(project_id=env.project.id, workspace_id=env.ws["work/a"].id, name="Feature only on A")
     flow = FlowModel(project_id=env.project.id, workspace_id=env.ws["work/b"].id, name="Flow only on B")
     env.session.add_all([feature, flow])
-    await env.session.flush()
+    await env.session.commit()
     response = await env.client.put(f"/api/projects/{env.project.public_id}/flows/{flow.id}?branch=work/b",
                                     json={"feature_ids": [feature.id]})
     assert response.status_code == 400, response.text

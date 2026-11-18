@@ -45,6 +45,9 @@ def _make_client(monkeypatch, captured, session_stub):
 def _session_stub(result_or_exc, is_exc=False):
     """构造一个仅实现 run_sync 的桩 Session。"""
     class _Stub:
+        def __init__(self):
+            self.info = {}
+
         def run_sync(self, fn, **kw):
             if is_exc:
                 raise result_or_exc

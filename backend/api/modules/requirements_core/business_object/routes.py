@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.application.errors import ApplicationError
 from backend.api.dependencies.auth import get_current_user
 from backend.api.dependencies.ownership import require_project_member
 from backend.api.modules.requirements_core.business_object.application.business_object_service import (
@@ -14,8 +15,9 @@ from backend.api.modules.requirements_core.business_object.schemas import (
     BusinessObjectResponse,
     BusinessObjectUpdateRequest,
 )
-from backend.api.modules.version_control.dependencies import reject_commit_write
-from backend.api.modules.version_control.public import map_branch_error, resolve_branch_context
+from backend.api.dependencies.version_control import reject_commit_write
+from backend.api.dependencies.version_control import map_branch_error
+from backend.api.modules.version_control.public import resolve_branch_context
 from backend.database.database import get_session
 from backend.database.model import ProjectModel, UserModel
 
@@ -64,6 +66,8 @@ async def create_business_object(
             detail=str(error),
         )
     except HTTPException:
+        raise
+    except ApplicationError:
         raise
     except Exception as error:
         raise HTTPException(
@@ -116,6 +120,8 @@ async def update_business_object(
         )
     except HTTPException:
         raise
+    except ApplicationError:
+        raise
     except Exception as error:
         raise HTTPException(
             status_code=500,
@@ -160,6 +166,8 @@ async def delete_business_object(
             detail=str(error),
         )
     except HTTPException:
+        raise
+    except ApplicationError:
         raise
     except Exception as error:
         raise HTTPException(
@@ -207,6 +215,8 @@ async def create_business_object_attribute(
             detail=str(error),
         )
     except HTTPException:
+        raise
+    except ApplicationError:
         raise
     except Exception as error:
         raise HTTPException(
@@ -258,6 +268,8 @@ async def update_business_object_attribute(
         )
     except HTTPException:
         raise
+    except ApplicationError:
+        raise
     except Exception as error:
         raise HTTPException(
             status_code=500,
@@ -304,6 +316,8 @@ async def delete_business_object_attribute(
             detail=str(error),
         )
     except HTTPException:
+        raise
+    except ApplicationError:
         raise
     except Exception as error:
         raise HTTPException(

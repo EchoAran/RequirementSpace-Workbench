@@ -1,6 +1,7 @@
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.application.errors import ApplicationError
 from backend.core.actor_context import ActorContext
 from backend.database.model import (
     ProjectMemberModel,
@@ -12,6 +13,19 @@ from backend.database.model import (
 from backend.services.audit_service import AuditService
 
 audit_service = AuditService()
+
+_MEMBER_ERROR_STATUS = {
+    "invalid_role": 400,
+    "invalid_status": 400,
+    "user_not_found": 404,
+    "member_already_exists": 400,
+    "member_not_found": 404,
+    "cannot_remove_last_owner": 400,
+}
+
+
+def _member_error(code: str) -> ApplicationError:
+    return ApplicationError(code, _MEMBER_ERROR_STATUS.get(code, 400))
 
 
 class ProjectMemberService:
@@ -38,14 +52,14 @@ class ProjectMemberService:
         """添加新成员到项目"""
         # 1. 检查角色有效性
         if role not in [r.value for r in ProjectMemberRole]:
-            raise ValueError("invalid_role")
+            raise _member_error("invalid_role")
 
         # 2. 检查用户是否存在
         user_query = select(UserModel).where(UserModel.email == email)
         user_res = await session.execute(user_query)
         user = user_res.scalar_one_or_none()
         if not user:
-            raise ValueError("user_not_found")
+            raise _member_error("user_not_found")
 
         # 3. 检查是否已经是成员
         member_query = select(ProjectMemberModel).where(
@@ -59,7 +73,7 @@ class ProjectMemberService:
         is_reactivated = False
         if member:
             if member.status == ProjectMemberStatus.ACTIVE.value:
-                raise ValueError("member_already_exists")
+                raise _member_error("member_already_exists")
             # 重新激活被移除的成员
             member.status = ProjectMemberStatus.ACTIVE.value
             member.role = role
@@ -92,7 +106,7 @@ class ProjectMemberService:
             diff={"role": role, "status": "active"},
         )
 
-        await session.commit()
+        await session.flush()
         return member
 
     async def update_member(
@@ -107,9 +121,9 @@ class ProjectMemberService:
         """更新项目成员的角色或状态"""
         # 1. 检查参数有效性
         if role not in [r.value for r in ProjectMemberRole]:
-            raise ValueError("invalid_role")
+            raise _member_error("invalid_role")
         if status not in [s.value for s in ProjectMemberStatus]:
-            raise ValueError("invalid_status")
+            raise _member_error("invalid_status")
 
         # 2. 获取成员
         from sqlalchemy.orm import selectinload
@@ -124,14 +138,14 @@ class ProjectMemberService:
         res = await session.execute(query)
         member = res.scalar_one_or_none()
         if not member:
-            raise ValueError("member_not_found")
+            raise _member_error("member_not_found")
 
         # 3. 如果是降级/移除 owner，需防孤立 owner 校验
         if member.role == ProjectMemberRole.OWNER.value:
             if role != ProjectMemberRole.OWNER.value or status != ProjectMemberStatus.ACTIVE.value:
                 owner_count = await self._count_active_owners(project_id, session)
                 if owner_count <= 1:
-                    raise ValueError("cannot_remove_last_owner")
+                    raise _member_error("cannot_remove_last_owner")
 
         old_role = member.role
         old_status = member.status
@@ -169,7 +183,7 @@ class ProjectMemberService:
                 diff=diff,
             )
 
-        await session.commit()
+        await session.flush()
         return member
 
     async def remove_member(
@@ -192,13 +206,13 @@ class ProjectMemberService:
         res = await session.execute(query)
         member = res.scalar_one_or_none()
         if not member:
-            raise ValueError("member_not_found")
+            raise _member_error("member_not_found")
 
         # 校验：防孤立 owner
         if member.role == ProjectMemberRole.OWNER.value:
             owner_count = await self._count_active_owners(project_id, session)
             if owner_count <= 1:
-                raise ValueError("cannot_remove_last_owner")
+                raise _member_error("cannot_remove_last_owner")
 
         old_status = member.status
         member.status = ProjectMemberStatus.REMOVED.value
@@ -216,7 +230,7 @@ class ProjectMemberService:
             diff={"status": {"before": old_status, "after": "removed"}},
         )
 
-        await session.commit()
+        await session.flush()
         return member
 
     async def _count_active_owners(self, project_id: int, session: AsyncSession) -> int:

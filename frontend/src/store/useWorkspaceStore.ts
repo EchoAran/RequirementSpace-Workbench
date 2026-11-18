@@ -11,7 +11,6 @@ import {
   FlowTransition,
   ScopeStatus,
   Finding,
-  Choice,
   ChoiceGroup,
   NodeStatus,
   GraphPatch,
@@ -26,7 +25,7 @@ import {
   ObjectUsageProjectionItem,
 } from '@/core/schema';
 import { workspaceApi, domainRuleApi } from '@/lib/api';
-import { setRequestBranch } from '@/lib/http';
+import { clearRequestModelRevisions, onRevisionConflict, setRequestBranch, setRequestModelRevision, setRequestProject } from '@/lib/http';
 import {
   BranchSummary,
   CommitListResponse,
@@ -38,67 +37,50 @@ import { getNextSuggestionPresentation } from '@/core/nextSuggestionPresentation
 import { getGenerationStrategyPresentation } from '@/core/generationStrategyPresentation';
 import type { MessageInterpolation } from '@/core/localizedMessage';
 
-const getConfirmationStatus = (value: unknown): NodeStatus => {
-  return value === 'confirmed' || value === 'needs_confirmation' || value === 'ai_assumption'
-    ? value
-    : 'ai_assumption';
-};
+import {
+  GENERATION_CONFLICT_PENDING_ERROR,
+  buildInitialChoiceProgress,
+  findConflictingChoiceGroup,
+  getGenerationTypeLabel,
+  isSlotFillingDraft,
+  mapChoiceGroupResponse,
+  mapResolutionDraftType,
+  resolutionType,
+} from './workspace/choice';
+import {
+  buildAggregateTarget,
+  findProcessorPanelTarget,
+  findSelectedObjectInIr,
+  getGateFindingContextHash,
+  loadSnoozedGatesFromSession,
+  resolveProcessorActionPage,
+  withWorkspaceId,
+} from './workspace/snapshot';
+import {
+  normalizeRequirementSpace,
+} from './workspace/normalize';
+import {
+  buildOpenedWorkspaceState,
+  loadWorkspaceHydration,
+} from './actions/hydration';
+import {
+  buildBranchSwitchResetState,
+  buildSwitchedBranchState,
+} from './workspace/branch';
+import type { PendingGenerationConflict, WorkspacePage } from './workspace/context';
+
+export type { WorkspacePage } from './workspace/context';
+export { selectActors, selectChoices, selectSelectedObject } from './workspace/selectors';
+export { withWorkspaceId } from './workspace/snapshot';
 
 
-export type WorkspacePage = '/what' | '/flow' | '/scope' | '/preview' | '/overview' | '/knowledge' | '/repo';
+
 
 
 
 // -------------------------------------------------------------
 // Unified Normalization Helper for Backend Data Synchronization
 // -------------------------------------------------------------
-const mapChoiceGroupResponse = (cg: any): ChoiceGroup => {
-  return {
-    id: cg.id.toString(),
-    slotId: cg.slotId ? String(cg.slotId) : '',
-    status: cg.status as any,
-    selectionMode: cg.selectionMode as any,
-    sourceType: cg.sourceType,
-    issueCode: cg.issueCode,
-    issueId: cg.issueId,
-    generationType: cg.generationType,
-    target: cg.target,
-    candidateCount: cg.candidateCount,
-    successCount: cg.successCount,
-    failureCount: cg.failureCount,
-    statusDetail: cg.statusDetail,
-    choices: cg.choices.map((c: any) => ({
-      id: c.id.toString(),
-      choiceGroupId: String(c.choiceGroupId),
-      title: c.title,
-      rationale: c.rationale,
-      status: c.status as any,
-      patch: c.patch,
-      impactPreview: c.impactPreview,
-      payload: c.payload,
-      draftType: c.draftType,
-      applyMode: c.applyMode,
-      preview: c.preview,
-      comparisonSummary: c.comparisonSummary,
-      score: c.score,
-      error: c.error,
-      strategyId: c.strategyId,
-      strategyLabel: c.strategyLabel,
-    }))
-  };
-};
-
-const resolutionType = (res: any): string | undefined => res.resolutionType;
-const mapResolutionDraftType = (draftType?: string): 'project' | 'actor' | 'feature' | 'flow' | 'scenario' | 'ac' | 'scope' => {
-  if (draftType === 'scenario_generation' || draftType === 'scenario') return 'scenario';
-  if (draftType === 'acceptance_criteria_generation' || draftType === 'acceptance_criteria' || draftType === 'ac') return 'ac';
-  if (draftType === 'scope_generation' || draftType === 'scope') return 'scope';
-  if (draftType === 'actor_generation' || draftType === 'actor') return 'actor';
-  if (draftType === 'feature_generation' || draftType === 'feature') return 'feature';
-  if (draftType === 'flow_generation' || draftType === 'flow') return 'flow';
-  if (draftType === 'project_generation' || draftType === 'project') return 'project';
-  return 'actor';
-};
 
 /**
  * 从 Finding 对象获取处理能力，优先使用后端返回的 capability。
@@ -198,415 +180,9 @@ export const getFriendlyErrorMessage = (rawError: string): string => {
       return rawError;
   }
 };
-const getVisibleIssueStages = (unlockedStages?: string[]): Array<'what' | 'how' | 'scope'> => {
-  const unlocked = new Set(unlockedStages || []);
-  const stages: Array<'what' | 'how' | 'scope'> = ['what'];
 
-  if (unlocked.has('what')) {
-    stages.push('how');
-  }
-  if (unlocked.has('how')) {
-    stages.push('scope');
-  }
 
-  return stages;
-};
 
-const loadBackendFindingsAndViews = async (
-  projectId: string,
-  branch?: string,
-): Promise<{
-  backendFindings: Finding[];
-  findingsByView: {
-    issues: Finding[];
-    next_action: Finding[];
-    gate: Finding[];
-    health: Finding[];
-  };
-}> => {
-  try {
-    const [issuesRes, nextRes, gateRes, healthRes] = await Promise.all([
-      workspaceApi.listFindings(projectId, { view: 'issues', stage: 'all', branch }),
-      workspaceApi.listFindings(projectId, { view: 'next_action', stage: 'all', branch }),
-      workspaceApi.listFindings(projectId, { view: 'gate', stage: 'all', branch }),
-      workspaceApi.listFindings(projectId, { view: 'health', stage: 'all', branch })
-    ]);
-
-    const findings_issues = issuesRes?.findings || [];
-    const findings_next = nextRes?.findings || [];
-    const findings_gate = gateRes?.findings || [];
-    const findings_health = healthRes?.findings || [];
-
-    const allFindings = [...findings_issues, ...findings_next, ...findings_gate, ...findings_health];
-
-    return {
-      backendFindings: allFindings,
-      findingsByView: {
-        issues: findings_issues,
-        next_action: findings_next,
-        gate: findings_gate,
-        health: findings_health
-      }
-    };
-  } catch (err) {
-    console.error('Failed to load findings in loadBackendFindingsAndViews:', err);
-    return {
-      backendFindings: [],
-      findingsByView: { issues: [], next_action: [], gate: [], health: [] }
-    };
-  }
-};
-
-const addActorNodes = (nodes: Record<string, any>, actors: any[]) => {
-  actors.forEach(a => {
-    const id = a.actorId.toString();
-    nodes[id] = {
-      ...a,
-      id,
-      title: a.actorName,
-      description: a.actorDescription,
-      status: getConfirmationStatus(a.confirmationStatus),
-      scopeStatus: 'in_scope'
-    };
-  });
-};
-
-const addFeatureNodes = (nodes: Record<string, any>, features: any[]) => {
-  features.forEach(f => {
-    const id = f.featureId.toString();
-    nodes[id] = {
-      ...f,
-      id,
-      title: f.featureName,
-      description: f.featureDescription,
-      status: getConfirmationStatus(f.confirmationStatus),
-      scopeStatus: f.scope?.scopeStatus || 'in_scope'
-    };
-    (f.scenarios || []).forEach((s: any) => {
-      const id = s.scenarioId.toString();
-      nodes[id] = {
-        ...s,
-        id,
-        title: s.scenarioName,
-        description: s.scenarioContent,
-        status: getConfirmationStatus(s.confirmationStatus),
-        scopeStatus: 'in_scope'
-      };
-      (s.acceptanceCriteria || []).forEach((ac: any) => {
-        const criterionId = ac.criterionId.toString();
-        nodes[criterionId] = {
-          ...ac,
-          id: criterionId,
-          title: i18n.t('confirmationWorkspace.nodeKindLabels.acceptance_criterion'),
-          description: ac.criterionContent,
-          status: getConfirmationStatus(ac.confirmationStatus),
-          scopeStatus: 'in_scope'
-        };
-      });
-    });
-  });
-};
-
-const addBusinessObjectNodes = (
-  nodes: Record<string, any>,
-  businessObjects: any[]
-) => {
-  businessObjects.forEach(b => {
-    const id = b.businessObjectId.toString();
-    nodes[id] = {
-      ...b,
-      id,
-      title: b.businessObjectName,
-      description: b.businessObjectDescription,
-      status: getConfirmationStatus(b.confirmationStatus),
-      scopeStatus: 'in_scope'
-    };
-    (b.businessObjectAttributes || []).forEach((attr: any) => {
-      const id = attr.businessObjectAttributeId.toString();
-      nodes[id] = {
-        ...attr,
-        id,
-        title: attr.businessObjectAttributeName,
-        description: attr.businessObjectAttributeDescription,
-        status: 'confirmed',
-        scopeStatus: 'in_scope'
-      };
-    });
-  });
-};
-
-const addFlowNodes = (nodes: Record<string, any>, flows: any[]) => {
-  flows.forEach(flow => {
-    const id = flow.flowId.toString();
-    nodes[id] = {
-      ...flow,
-      id,
-      title: flow.flowName,
-      description: flow.flowDescription,
-      status: getConfirmationStatus(flow.confirmationStatus),
-      scopeStatus: 'in_scope'
-    };
-    (flow.flowSteps || []).forEach((step: any) => {
-      const stepId = step.stepId.toString();
-      nodes[stepId] = {
-        ...step,
-        id: stepId,
-        title: step.stepName,
-        description: step.stepDescription,
-        status: 'confirmed',
-        scopeStatus: 'in_scope'
-      };
-    });
-  });
-};
-
-const addScreenNodes = (
-  nodes: Record<string, any>,
-  businessObjects: any[]
-) => {
-  businessObjects.forEach(bo => {
-    const screenId = `screen_${bo.businessObjectId}`;
-    nodes[screenId] = {
-      kind: 'screen',
-      id: screenId,
-      title: `${bo.businessObjectName} ${i18n.t('rightPanel.coreFeatureNode')}`,
-      description: `${i18n.t('store.bo.boardDesc')}`,
-      status: 'confirmed',
-      scopeStatus: 'in_scope'
-    };
-  });
-};
-
-const buildSyntheticLinks = (
-  actors: any[],
-  businessObjects: any[],
-  flows: any[]
-) => {
-  const links: any[] = [];
-  actors.forEach(actor => {
-    businessObjects.forEach(bo => {
-      const screenId = `screen_${bo.businessObjectId}`;
-      links.push({
-        id: `link_accessible_${screenId}_${actor.actorId}`,
-        sourceId: screenId,
-        targetId: actor.actorId.toString(),
-        type: 'accessible_by'
-      });
-    });
-  });
-  flows.forEach(flow => {
-    (flow.flowSteps || []).forEach((step: any) => {
-      const objectIds = [...new Set([
-        ...(step.inputBusinessObjectIds || []),
-        ...(step.outputBusinessObjectIds || [])
-      ])];
-      objectIds.forEach(objectId => {
-        const screenId = `screen_${objectId}`;
-        links.push({
-          id: `link_triggers_${screenId}_${step.stepId}`,
-          sourceId: screenId,
-          targetId: step.stepId.toString(),
-          type: 'triggers'
-        });
-      });
-    });
-  });
-  return links;
-};
-
-const normalizeRequirementSpace = (
-  space: RequirementSpace | null,
-  issueFindings?: Finding[] | null,
-  backendChoiceGroups?: Record<string, ChoiceGroup>,
-  backendFindingsLoaded?: boolean
-): RequirementSpace | null => {
-  if (!space) return null;
-
-  // 1. Ensure arrays exist
-  const actors = space.actors || [];
-  const features = space.features || [];
-  const businessObjects = space.businessObjects || [];
-  const flows = space.flows || [];
-  const perceptionSlot = space.perceptionSlot || null;
-  const visibleIssueStages = new Set(getVisibleIssueStages(space.unlockedStages));
-
-  // 2. Prepare nodes dictionary
-  const nodes: Record<string, any> = {};
-  addActorNodes(nodes, actors);
-  addFeatureNodes(nodes, features);
-  addBusinessObjectNodes(nodes, businessObjects);
-  addFlowNodes(nodes, flows);
-
-  // 3. Synthesized Screens as nodes for layout compatibility
-  addScreenNodes(nodes, businessObjects);
-
-  // 4. Synthesized Links
-  const linksList = buildSyntheticLinks(actors, businessObjects, flows);
-
-  const dedupedLinksList = Array.from(
-    new Map(linksList.map((link) => [link.id, link])).values()
-  );
-
-  // 5. Detect and index issues
-  const issuesList = backendFindingsLoaded && issueFindings
-    ? issueFindings.filter((finding) => finding.type === 'issue' && visibleIssueStages.has(finding.stage as any))
-    : [];
-  const issuesRecord: Record<string, any> = {};
-  issuesList.forEach((finding) => {
-    issuesRecord[finding.findingId] = finding;
-  });
-
-  // 6. Slots (Perception Slot)
-  const slotsRecord: Record<string, any> = {};
-  if (perceptionSlot) {
-    slotsRecord[perceptionSlot.id] = {
-      ...perceptionSlot,
-      id: perceptionSlot.id,
-      title: perceptionSlot.perceptionKind,
-      description: perceptionSlot.perceptionDescription,
-      status: 'empty'
-    };
-  }
-
-  const choiceGroupsRecord = backendChoiceGroups || space.choiceGroups || {};
-
-  return {
-    ...space,
-    actors,
-    features,
-    businessObjects,
-    flows,
-    perceptionSlot,
-    nodes,
-    links: dedupedLinksList,
-    issues: issuesRecord,
-    slots: slotsRecord,
-    choiceGroups: choiceGroupsRecord,
-    findings: issuesList,
-  } as any;
-};
-
-const isSlotFillingDraft = (draft: any | null | undefined) => (
-  draft?.perceptionJobId !== undefined
-);
-
-const generationTypeLabelMap: Record<string, string> = {
-  actor: 'confirmationWorkspace.nodeKindLabels.actor',
-  feature: 'confirmationWorkspace.nodeKindLabels.feature',
-  flow: 'confirmationWorkspace.nodeKindLabels.flow',
-  rule: 'confirmationWorkspace.nodeKindLabels.domain_rule',
-  domain_rule: 'confirmationWorkspace.nodeKindLabels.domain_rule',
-  scenario: 'confirmationWorkspace.nodeKindLabels.scenario',
-  acceptance_criteria: 'confirmationWorkspace.nodeKindLabels.acceptance_criterion',
-  scope: 'confirmationWorkspace.nodeKindLabels.scope',
-  project_creation: 'store.project.draft',
-};
-
-const getGenerationTypeLabel = (generationType?: string) => (
-  generationTypeLabelMap[generationType || ''] || generationType || 'choiceGroupPreview.candidateFallback'
-);
-
-const normalizeConflictTarget = (target?: any) => {
-  if (!target || typeof target !== 'object') return null;
-  const entries = Object.entries(target)
-    .filter(([, value]) => value !== undefined && value !== null)
-    .map(([key, value]): [string, string | string[]] => {
-      if (Array.isArray(value)) {
-        return [key, [...value].map(item => String(item)).sort()];
-      }
-      return [key, String(value)];
-    })
-    .sort(([a], [b]) => a.localeCompare(b));
-
-  return JSON.stringify(Object.fromEntries(entries));
-};
-
-const isGenerationTargetMatch = (existingTarget?: any, requestedTarget?: any) => {
-  if (!requestedTarget) return true;
-  return normalizeConflictTarget(existingTarget) === normalizeConflictTarget(requestedTarget);
-};
-
-const findConflictingChoiceGroup = (
-  choiceGroups: Record<string, ChoiceGroup>,
-  generationType: string,
-  target?: any,
-) => {
-  return Object.values(choiceGroups).find((group) => {
-    if (!group) return false;
-    if (group.status !== 'open' && group.status !== 'stale') return false;
-    if ((group.generationType || '') !== generationType) return false;
-    return isGenerationTargetMatch(group.target, target);
-  }) || null;
-};
-
-const GENERATION_CONFLICT_PENDING_ERROR = 'generation_choice_conflict_pending';
-
-const buildInitialChoiceProgress = (candidateCount?: number, candidateLabels: string[] = []) => {
-  const totalCandidates = candidateCount || 2;
-  return {
-    totalCandidates,
-    candidateLabels,
-    completedCandidates: 0,
-    candidateStatuses: Object.fromEntries(
-      Array.from({ length: totalCandidates }, (_, index) => [index, 'pending'])
-    ) as Record<number, 'pending' | 'generating' | 'complete' | 'failed'>,
-  };
-};
-
-type PendingGenerationConflict =
-  | {
-      action: 'generateActors';
-      generationType: 'actor';
-      existingGroupId: string;
-      existingGroupLabel: string;
-    }
-  | {
-      action: 'generateFeatures';
-      generationType: 'feature';
-      existingGroupId: string;
-      existingGroupLabel: string;
-    }
-  | {
-      action: 'generateFlows';
-      generationType: 'flow';
-      existingGroupId: string;
-      existingGroupLabel: string;
-    }
-  | {
-      action: 'generateRules';
-      generationType: 'rule';
-      existingGroupId: string;
-      existingGroupLabel: string;
-    }
-  | {
-      action: 'generateScope';
-      generationType: 'scope';
-      existingGroupId: string;
-      existingGroupLabel: string;
-    }
-  | {
-      action: 'generateScenarios';
-      generationType: 'scenario';
-      existingGroupId: string;
-      existingGroupLabel: string;
-      featureIds?: number[] | number;
-    }
-  | {
-      action: 'generateAcceptanceCriteria';
-      generationType: 'acceptance_criteria';
-      existingGroupId: string;
-      existingGroupLabel: string;
-      scenarioIds?: number[];
-    }
-  | {
-      action: 'refineFlow';
-      generationType: 'flow_refinement';
-      existingGroupId: string;
-      existingGroupLabel: string;
-      flowId?: number;
-      focusStepId?: number;
-      userFeedback?: string;
-    };
 
 export interface WorkspaceState {
   sessionVersion: number;
@@ -976,317 +552,8 @@ export interface WorkspaceState {
   ) => Promise<void>;
 }
 
-const buildSelectedScopeObject = (feature: any) => {
-  if (!feature) return null;
-  return {
-    kind: 'scope' as const,
-    id: feature.featureId?.toString?.() || null,
-    featureId: feature.featureId,
-    featureName: feature.featureName || '',
-    featureDescription: feature.featureDescription || '',
-    parentId: feature.parentId ?? null,
-    scopeId: feature.scope?.scopeId,
-    title: feature.featureName || '',
-    description: feature.featureDescription || '',
-    status: feature.scope?.confirmationStatus,
-    confirmationStatus: feature.scope?.confirmationStatus,
-    scopeStatus: feature.scope?.scopeStatus,
-    scope: feature.scope || null,
-  };
-};
 
-const findSelectedObjectInIr = (
-  ir: RequirementSpace | null,
-  selectedId: string | number | null,
-  previousSelectedObject?: any | null,
-): any => {
-  if (!ir || !selectedId) return null;
-  const numId = typeof selectedId === 'string' ? parseInt(selectedId, 10) : selectedId;
 
-  if (previousSelectedObject?.kind === 'scope') {
-    const scopeFeature = ir.features?.find(
-      (feature: any) =>
-        feature.scope?.scopeId === numId ||
-        feature.featureId === previousSelectedObject.featureId,
-    );
-    if (scopeFeature) {
-      return buildSelectedScopeObject(scopeFeature);
-    }
-  }
-
-  // Search Slots
-  if (ir.slots && ir.slots[selectedId.toString()]) {
-    return ir.slots[selectedId.toString()];
-  }
-
-  // Search Actor
-  const actor = ir.actors?.find(a => a.actorId === numId);
-  if (actor) return actor;
-
-  // Search Features
-  const feature = ir.features?.find(f => f.featureId === numId);
-  if (feature) return feature;
-
-  // Search Scenario/AC inside features
-  for (const feat of ir.features || []) {
-    const scenario = feat.scenarios?.find(s => s.scenarioId === numId);
-    if (scenario) return scenario;
-    for (const s of feat.scenarios || []) {
-      const ac = s.acceptanceCriteria?.find(a => a.criterionId === numId);
-      if (ac) return ac;
-    }
-  }
-
-  // Search Business Objects
-  const bo = ir.businessObjects?.find(b => b.businessObjectId === numId);
-  if (bo) return bo;
-  for (const b of ir.businessObjects || []) {
-    const attr = b.businessObjectAttributes?.find(a => a.businessObjectAttributeId === numId);
-    if (attr) return attr;
-  }
-
-  // Search Flows & steps
-  const flow = ir.flows?.find(f => f.flowId === numId);
-  if (flow) return flow;
-  for (const f of ir.flows || []) {
-    const step = f.flowSteps?.find(s => s.stepId === numId);
-    if (step) return step;
-  }
-
-  const matchedIssue = (ir.findings || []).find((finding) => finding.findingId === selectedId);
-  if (matchedIssue) return matchedIssue;
-
-  return null;
-};
-
-export const withWorkspaceId = (state: WorkspaceState): string => {
-  if (!state.ir?.projectId) {
-    throw new Error('store.errors.loadWorkspaceFailed');
-  }
-  return state.ir.projectId;
-};
-
-type WorkspaceHydrationData = Awaited<ReturnType<typeof loadBackendFindingsAndViews>> & {
-  backendChoiceGroups: Record<string, ChoiceGroup>;
-  projectDetail?: RequirementSpace;
-  stageProgress?: WorkspaceState['stageProgress'];
-};
-
-const loadWorkspaceHydration = async (
-  projectId: string,
-  expectedVersion: number,
-  getState: () => WorkspaceState,
-  branchRef = getState().branchRef,
-): Promise<WorkspaceHydrationData | null> => {
-  // Load all branch data together before changing the active workspace.
-  const [hydrationRes] = await Promise.all([
-    workspaceApi.getWorkspaceHydration(projectId, branchRef),
-    getState().loadAuditLogs(projectId).catch((err) => {
-      console.warn('Failed to load audit logs:', err);
-    }),
-  ]);
-
-  if (getState().sessionVersion !== expectedVersion) return null;
-
-  const backendChoiceGroups: Record<string, ChoiceGroup> = {};
-  if (Array.isArray(hydrationRes?.choiceGroups)) {
-    for (const group of hydrationRes.choiceGroups) {
-      const choiceGroup = mapChoiceGroupResponse(group);
-      backendChoiceGroups[choiceGroup.id] = choiceGroup;
-    }
-  }
-
-  const rawFindingsByView = hydrationRes.findingsByView as any;
-  return {
-    projectDetail: hydrationRes.projectDetail,
-    stageProgress: hydrationRes.stageProgress ?? null,
-    backendFindings: hydrationRes.backendFindings || [],
-    findingsByView: {
-      issues: rawFindingsByView?.issues || [],
-      next_action: rawFindingsByView?.nextAction || [],
-      gate: rawFindingsByView?.gate || [],
-      health: rawFindingsByView?.health || [],
-    },
-    backendChoiceGroups,
-  };
-};
-
-const buildOpenedWorkspaceState = (
-  space: RequirementSpace,
-  hydration: WorkspaceHydrationData,
-): Partial<WorkspaceState> => ({
-  currentSystemView: 'workspace',
-  activePage: '/overview',
-  initialPrompt: space.userRequirements,
-  ...hydration,
-  backendFindingsLoaded: true,
-  ir: hydration.projectDetail || space,
-  selectedObject: null,
-  selectedObjectId: null,
-  selectedNodeId: null,
-  selectedSlotId: null,
-  highlightTarget: null,
-  pendingManualAction: null,
-  isLoading: false,
-});
-
-const getGateFindingContextHash = (finding: any): string => {
-  if (!finding || !finding.metadata) return '';
-
-  if (finding.metadata.missing_pairs) {
-    const pairs = [...finding.metadata.missing_pairs];
-    pairs.sort((a: any, b: any) => {
-      const keyA = `${a.feature_id}:${a.actor_id}`;
-      const keyB = `${b.feature_id}:${b.actor_id}`;
-      return keyA.localeCompare(keyB);
-    });
-    return JSON.stringify(pairs);
-  }
-
-  if (finding.metadata.missing_features) {
-    const features = [...finding.metadata.missing_features];
-    features.sort((a: any, b: any) => (a.feature_id || 0) - (b.feature_id || 0));
-    return JSON.stringify(features);
-  }
-
-  return '';
-};
-
-const loadSnoozedGatesFromSession = (): Record<string, string> => {
-  if (typeof window === 'undefined') return {};
-  try {
-    const data = sessionStorage.getItem('rs_workbench_snoozed_gates');
-    return data ? JSON.parse(data) : {};
-  } catch {
-    return {};
-  }
-};
-
-function buildAggregateTarget(finding: Finding): any {
-  const meta = finding.metadata || {};
-  if (finding.code === 'FEATURE_ACTOR_PAIR_WITHOUT_SCENARIO') {
-    const pairs = meta.missing_pairs || [];
-    if (pairs.length > 0) {
-      return {
-        target_type: 'feature_actor_pair',
-        target_id: `${pairs[0].feature_id}:${pairs[0].actor_id}`,
-      };
-    }
-  }
-  if (finding.code === 'LEAF_FEATURE_WITHOUT_SCOPE') {
-    const features = meta.missing_features || [];
-    if (features.length > 0) {
-      return { target_type: 'feature', target_id: features[0].feature_id };
-    }
-  }
-  return finding.target || null;
-}
-
-const resolveProcessorActionPage = (route: string) => {
-  if (
-    route.endsWith('/what') ||
-    route === 'what' ||
-    route.endsWith('/projects/what')
-  ) return '/what';
-  if (
-    route.endsWith('/how') ||
-    route.endsWith('/flow') ||
-    route.includes('/how/') ||
-    route.includes('/flow/') ||
-    route.includes('/rules') ||
-    route === 'how' ||
-    route === 'flow' ||
-    route.endsWith('/projects/how') ||
-    route.endsWith('/projects/flow')
-  ) return '/flow';
-  if (
-    route.endsWith('/scope') ||
-    route === 'scope' ||
-    route.endsWith('/projects/scope')
-  ) return '/scope';
-  if (
-    route.endsWith('/preview') ||
-    route === 'preview' ||
-    route.endsWith('/projects/preview')
-  ) return '/preview';
-  return null;
-};
-
-const findProcessorPanelTarget = (
-  panel: string,
-  payload: any,
-  ir: RequirementSpace | null
-) => {
-  if (!ir) return null;
-  if (panel === 'domain_rule' || panel === 'rule' || panel === 'rule_source_link' || panel === 'rule_apply_link') {
-    const id = (payload.rule_id || payload.target_id || payload.ruleId || payload.targetId)?.toString();
-    const rule = (ir as any).domainRules?.find(
-      (item: any) => item.id?.toString() === id || item.ruleId?.toString() === id || item.logicalUuid === id
-    );
-    return rule ? { ...rule, kind: 'domain_rule' } : null;
-  }
-  if (panel === 'flow_transition_panel' || panel === 'flow_transition') {
-    const flowId = (payload.flow_id || payload.flowId)?.toString();
-    const transId = (payload.transition_id || payload.target_id || payload.transitionId || payload.targetId)?.toString();
-    const flow = ir.flows?.find(
-      (item: any) => item.flowId.toString() === flowId
-    );
-    return flow ? { ...flow, targetTransitionId: transId, kind: 'flow' } : null;
-  }
-  if (panel === 'feature' || panel === 'scope') {
-    const id = (
-      payload.feature_id ||
-      payload.featureId ||
-      payload.scopeId ||
-      payload.scope_id
-    )?.toString();
-    const feature = ir.features?.find(
-      (item: any) => item.featureId.toString() === id
-    );
-    return feature ? {
-      ...feature,
-      kind: panel === 'scope' ? 'scope' : 'feature'
-    } : null;
-  }
-  if (panel === 'actor') {
-    const id = (payload.actor_id || payload.actorId)?.toString();
-    const actor = ir.actors?.find(
-      (item: any) => item.actorId.toString() === id
-    );
-    return actor ? { ...actor, kind: 'actor' } : null;
-  }
-  if (panel === 'scenario') {
-    const id = (payload.scenario_id || payload.scenarioId)?.toString();
-    let scenario: any = null;
-    ir.features?.forEach((feature: any) => {
-      const match = feature.scenarios?.find(
-        (item: any) => item.scenarioId.toString() === id
-      );
-      if (match) scenario = match;
-    });
-    return scenario ? { ...scenario, kind: 'scenario' } : null;
-  }
-  if (panel === 'flow' || panel === 'flow_editor') {
-    const id = (payload.flow_id || payload.flowId)?.toString();
-    const flow = ir.flows?.find(
-      (item: any) => item.flowId.toString() === id
-    );
-    return flow ? { ...flow, kind: 'flow' } : null;
-  }
-  if (panel === 'business_object') {
-    const id = (
-      payload.business_object_id ||
-      payload.businessObjectId
-    )?.toString();
-    const businessObject = ir.businessObjects?.find(
-      (item: any) => item.businessObjectId.toString() === id
-    );
-    return businessObject
-      ? { ...businessObject, kind: 'business_object' }
-      : null;
-  }
-  return null;
-};
 
 export const useWorkspaceStore = create<WorkspaceState>((rawSet, get) => {
   const set = (update: any, replace?: boolean) => {
@@ -1904,6 +1171,9 @@ export const useWorkspaceStore = create<WorkspaceState>((rawSet, get) => {
         const projectId = space.projectId;
         const hydration = await loadWorkspaceHydration(projectId, version, get);
         if (!hydration) return;
+        setRequestProject(projectId);
+        setRequestBranch(get().branchRef);
+        setRequestModelRevision(hydration.modelRevision);
         set(buildOpenedWorkspaceState(space, hydration));
       } else {
         set({ currentSystemView: 'onboarding', isLoading: false });
@@ -1942,7 +1212,9 @@ export const useWorkspaceStore = create<WorkspaceState>((rawSet, get) => {
       const projectId = space.projectId;
       const hydration = await loadWorkspaceHydration(projectId, version, get, branchRef);
       if (!hydration) return false;
+      setRequestProject(projectId);
       setRequestBranch(branchRef);
+      setRequestModelRevision(hydration.modelRevision);
       set({ ...buildOpenedWorkspaceState(space, hydration), branchRef, currentBranch: null });
       await get().loadBranches();
       if (get().sessionVersion !== version) return false;
@@ -1965,6 +1237,8 @@ export const useWorkspaceStore = create<WorkspaceState>((rawSet, get) => {
       if (get().sessionVersion !== version) return;
       const hydration = await loadWorkspaceHydration(id, version, get);
       if (!hydration) return;
+      setRequestProject(id);
+      setRequestModelRevision(hydration.modelRevision);
       space = hydration.projectDetail || space;
 
       set((s: WorkspaceState) => ({
@@ -2028,48 +1302,17 @@ export const useWorkspaceStore = create<WorkspaceState>((rawSet, get) => {
     const id = get().ir?.projectId;
     if (!id) return false;
     // 使旧请求失效；目标数据完整加载后再切换请求上下文。
-    set({
-      sessionVersion: version,
-      activeChoiceGroup: null,
-      activeStaleChoice: null,
-      pendingGenerationConflict: null,
-      isGeneratingChoices: false,
-      generatingChoiceGroupType: null,
-      choiceGroupGenerationProgress: null,
-      branchLoading: true,
-      isLoading: true,
-      error: null,
-      commitError: null,
-      activeShadowDraft: null,
-      activeDraft: null,
-      activeDraftType: null,
-      activeGateCheck: null,
-      isGenerating: false,
-      isDiagnosing: false,
-      editDirty: false,
-      pendingBranchRef: null,
-    });
+    set(buildBranchSwitchResetState(version));
     try {
       let space = await workspaceApi.getById(id, branchRef);
       if (get().sessionVersion !== version) return false;
       const hydration = await loadWorkspaceHydration(id, version, get, branchRef);
       if (!hydration) return false;
       space = hydration.projectDetail || space;
+      setRequestProject(id);
       setRequestBranch(branchRef);
-      set({
-        ...hydration,
-        backendFindingsLoaded: true,
-        currentBranch: null,
-        ir: space,
-        selectedObject: null,
-        selectedObjectId: null,
-        selectedNodeId: null,
-        selectedSlotId: null,
-        highlightTarget: null,
-        pendingManualAction: null,
-        isLoading: false,
-        branchRef,
-      });
+      setRequestModelRevision(hydration.modelRevision);
+      set(buildSwitchedBranchState(hydration, space, branchRef));
       await get().loadBranches();
       if (get().sessionVersion !== version) return false;
       await get().loadCommits();
@@ -2363,7 +1606,9 @@ export const useWorkspaceStore = create<WorkspaceState>((rawSet, get) => {
   },
 
   exitWorkspace: () => {
+    setRequestProject(undefined);
     setRequestBranch(undefined);
+    clearRequestModelRevisions();
     set((state: any) => ({
       sessionVersion: state.sessionVersion + 1,
       currentSystemView: 'home',
@@ -5521,15 +4766,11 @@ export const useWorkspaceStore = create<WorkspaceState>((rawSet, get) => {
 };
 });
 
-const emptyActors: ActorNode[] = [];
+onRevisionConflict(() => {
+  const state = useWorkspaceStore.getState();
+  useWorkspaceStore.setState({ error: 'http.revisionConflict' });
+  if (state.ir?.projectId) {
+    void state.refreshWorkspace();
+  }
+});
 
-export const selectActors = (state: WorkspaceState) => state.ir?.actors ?? emptyActors;
-
-export const selectChoices = (state: WorkspaceState): Choice[] => (
-  Object.values(state.backendChoiceGroups).flatMap(group => group.choices ?? [])
-);
-
-export const selectSelectedObject = (state: WorkspaceState) => {
-  if (state.selectedObject) return state.selectedObject;
-  return findSelectedObjectInIr(state.ir, state.selectedObjectId);
-};

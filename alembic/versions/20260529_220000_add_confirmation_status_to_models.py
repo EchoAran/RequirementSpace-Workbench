@@ -64,7 +64,7 @@ def upgrade() -> None:
             )
 
     # Drop legacy object_status columns if they exist
-    for table in TARGET_TABLES + ['flow_steps']:
+    for table in TARGET_TABLES + ['flow_steps', 'business_object_attributes']:
         conn = op.get_bind()
         inspector = sa.inspect(conn)
         existing_columns = [c['name'] for c in inspector.get_columns(table)]

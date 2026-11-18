@@ -16,7 +16,8 @@
     "timeoutStatus": "Gateway Timeout",
     "timeoutMessage": "The request timed out because the backend task took too long. Please try again later.",
     "networkStatus": "Network Error",
-    "networkMessage": "Unable to connect. Check whether the service is running."
+    "networkMessage": "Unable to connect. Check whether the service is running.",
+    "revisionConflict": "The requirement model was updated by another operation. Review the latest content and try again."
   },
   "findingText": {
     "GENERATE_RULES": {

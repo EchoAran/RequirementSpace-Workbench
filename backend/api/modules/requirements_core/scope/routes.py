@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.application.errors import ApplicationError
 from backend.api.dependencies.auth import get_current_user
 from backend.api.dependencies.llm import get_llm_context, llm_context_manager
 from backend.api.dependencies.ownership import (
@@ -19,8 +20,10 @@ from backend.api.modules.requirements_core.scope.schemas import (
     ScopeResponse,
     ScopeUpdateRequest,
 )
-from backend.api.modules.version_control.dependencies import reject_commit_write
-from backend.api.modules.version_control.public import map_branch_error, resolve_branch_context
+from backend.api.dependencies.version_control import reject_commit_write
+from backend.api.dependencies.version_control import map_branch_error
+from backend.api.modules.version_control.public import resolve_branch_context
+from backend.application.executor import ApplicationExecutor
 from backend.database.database import get_session
 from backend.database.model import GenerativeDraftModel, ProjectModel, UserModel
 
@@ -76,6 +79,8 @@ async def update_feature_scope(
         )
     except HTTPException:
         raise
+    except ApplicationError:
+        raise
     except Exception as error:
         raise HTTPException(
             status_code=500,
@@ -127,6 +132,8 @@ async def skip_kano(
         )
     except HTTPException:
         raise
+    except ApplicationError:
+        raise
     except Exception as error:
         raise HTTPException(
             status_code=500,
@@ -171,6 +178,8 @@ async def reset_kano(
             detail=str(error),
         )
     except HTTPException:
+        raise
+    except ApplicationError:
         raise
     except Exception as error:
         raise HTTPException(
@@ -224,15 +233,19 @@ async def create_scope_generation_draft(
         )
 
     ws_id = ws_obj.id
+    executor = ApplicationExecutor(session)
     async with llm_context_manager(user, session, project_id=owned_project.id):
         try:
-            return await scope_generation_service.create_draft(
-                project_id=owned_project.id,
-                owner_user_id=user.id,
-                session=session,
-                branch_name=branch_obj.name,
-                head_commit_id=branch_obj.head_commit_id,
-                workspace_id=ws_id,
+            return await executor.execute(
+                lambda: scope_generation_service.create_draft(
+                    project_id=owned_project.id,
+                    owner_user_id=user.id,
+                    session=session,
+                    branch_name=branch_obj.name,
+                    head_commit_id=branch_obj.head_commit_id,
+                    workspace_id=ws_id,
+                    commit_stage=executor.commit_stage,
+                )
             )
         except ValueError as error:
             if str(error) in SCOPES_GENERATION_ERRORS:
@@ -255,12 +268,18 @@ async def regenerate_scope_generation_draft(
     commit_guard: None = Depends(reject_commit_write),
 ):
     user_feedback = request.user_feedback if request else None
+    draft_id = draft.draft_id
+    owner_user_id = draft.owner_user_id
+    executor = ApplicationExecutor(session)
     try:
-        return await scope_generation_service.regenerate_draft(
-            draft_id=draft.draft_id,
-            owner_user_id=draft.owner_user_id,
-            session=session,
-            user_feedback=user_feedback,
+        return await executor.execute(
+            lambda: scope_generation_service.regenerate_draft(
+                draft_id=draft_id,
+                owner_user_id=owner_user_id,
+                session=session,
+                user_feedback=user_feedback,
+                commit_stage=executor.commit_stage,
+            )
         )
     except ValueError as error:
         if str(error) == "draft_not_found":

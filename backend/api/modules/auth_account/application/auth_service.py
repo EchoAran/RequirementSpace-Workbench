@@ -1,6 +1,6 @@
 from datetime import timedelta
 
-from fastapi import HTTPException
+from backend.application.errors import ApplicationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,16 +18,16 @@ class AuthService:
         # Check uniqueness
         res = await session.execute(select(UserModel).where(UserModel.email == email))
         if res.scalar() is not None:
-            raise HTTPException(status_code=400, detail="email_already_registered")
+            raise ApplicationError("email_already_registered", 400)
 
         role = UserRole.USER.value
 
         if request.invite_code is not None:
             invite_hash = ADMIN_INVITE_CODE_HASH
             if not invite_hash:
-                raise HTTPException(status_code=400, detail="invalid_invite_code")
+                raise ApplicationError("invalid_invite_code", 400)
             if not verify_password(request.invite_code, invite_hash):
-                raise HTTPException(status_code=400, detail="invalid_invite_code")
+                raise ApplicationError("invalid_invite_code", 400)
             role = UserRole.ADMIN.value
 
         from sqlalchemy.exc import IntegrityError
@@ -44,7 +44,7 @@ class AuthService:
             await session.commit()
         except IntegrityError:
             await session.rollback()
-            raise HTTPException(status_code=400, detail="email_already_registered")
+            raise ApplicationError("email_already_registered", 400)
 
         await session.refresh(new_user)
         return new_user
@@ -60,13 +60,13 @@ class AuthService:
                 request.password,
                 "$argon2id$v=19$m=65536,t=3,p=4$XENGAaVzTsQhMn6bjfXOGw$oax5ZVYYqD1fRVDV7+nxUvCJzoP3nADl+NO9huttT3w"
             )
-            raise HTTPException(status_code=400, detail="invalid_credentials")
+            raise ApplicationError("invalid_credentials", 400)
 
         if not verify_password(request.password, user.password_hash):
-            raise HTTPException(status_code=400, detail="invalid_credentials")
+            raise ApplicationError("invalid_credentials", 400)
 
         if not user.is_active:
-            raise HTTPException(status_code=400, detail="account_disabled")
+            raise ApplicationError("account_disabled", 400)
 
         return user
 

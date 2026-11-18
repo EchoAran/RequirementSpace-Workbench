@@ -7,6 +7,7 @@ from typing import Any
 
 from sqlalchemy import select
 
+from backend.application.errors import ApplicationError
 from backend.api.modules.preview_convergence.ports.preview_generator import (
     PrototypePageGeneratorPort,
     get_page_generator,
@@ -152,6 +153,8 @@ class PrototypeGenerationService:
                 preview.gherkin_snapshot = context.gherkin_snapshot
                 preview.error_message = ""
                 await session.commit()
+        except ApplicationError:
+            raise
         except Exception as error:
             logging.getLogger(__name__).exception(
                 "Prototype generation failed for project %s", project_id

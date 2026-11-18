@@ -32,7 +32,16 @@ const unauthorizedCallbacks: Set<UnauthorizedCallback> = new Set();
 
 // 分支请求上下文：整个项目工作区以 URL 的 branch 为唯一来源。Workspace Store 在切换分支时
 // 调用 setRequestBranch，所有随后发出的项目请求自动携带 ?branch=<ref>，无需逐个调用点改参。
+let activeProject: string | undefined;
 let activeBranch: string | undefined;
+
+export function setRequestProject(project?: string) {
+  activeProject = project;
+}
+
+export function getRequestProject(): string | undefined {
+  return activeProject;
+}
 
 export function setRequestBranch(branch?: string) {
   activeBranch = branch;
@@ -40,6 +49,60 @@ export function setRequestBranch(branch?: string) {
 
 export function getRequestBranch(): string | undefined {
   return activeBranch;
+}
+
+// 模型修订上下文：由当前工作区水合结果提供，写请求原样带回。
+// 修订按真实资源（项目 + 分支）绑定：同名分支跨项目、显式其它分支和迟到响应
+// 都只影响自己的资源键，不会改写当前工作区的版本。
+const branchRevisions = new Map<string, number>();
+
+function revisionKey(project?: string, branch?: string): string {
+  return `${project ?? ''}::${branch ?? ''}`;
+}
+
+export function setRequestModelRevision(revision?: number) {
+  const key = revisionKey(activeProject, activeBranch);
+  if (revision === undefined) {
+    branchRevisions.delete(key);
+  } else {
+    branchRevisions.set(key, revision);
+  }
+}
+
+export function getRequestModelRevision(): number | undefined {
+  return branchRevisions.get(revisionKey(activeProject, activeBranch));
+}
+
+export function clearRequestModelRevisions() {
+  branchRevisions.clear();
+}
+
+type RevisionConflictCallback = (detail: any) => void;
+const revisionConflictCallbacks: Set<RevisionConflictCallback> = new Set();
+
+export function onRevisionConflict(callback: RevisionConflictCallback) {
+  revisionConflictCallbacks.add(callback);
+  return () => {
+    revisionConflictCallbacks.delete(callback);
+  };
+}
+
+function applyModelRevisionHeader(response: Response, key: string) {
+  // 响应只更新自己所属的资源键；同名分支或迟到响应不会影响当前工作区。
+  const raw = response.headers.get('X-Model-Revision');
+  if (raw === null) return;
+  const revision = Number(raw);
+  if (!Number.isInteger(revision) || revision < 0) return;
+  const previous = branchRevisions.get(key);
+  // 单调 max 仅适用于同一资源键。
+  branchRevisions.set(
+    key,
+    previous === undefined ? revision : Math.max(previous, revision),
+  );
+}
+
+function projectFromPath(path: string): string | undefined {
+  return /\/projects\/([^/?#]+)/.exec(path)?.[1];
 }
 
 export function onUnauthorized(callback: UnauthorizedCallback) {
@@ -79,6 +142,16 @@ export async function request<T>(url: string, options: RequestOptions = {}): Pro
   const defaultHeaders: Record<string, string> = {
     'Accept': 'application/json',
   };
+  const method = (restOptions.method || 'GET').toUpperCase();
+  // 版本按请求实际目标读取：URL 指向的项目 + 显式/继承的分支。
+  const projectAtSend = projectFromPath(basePath) ?? activeProject;
+  const branchAtSend =
+    mergedParams.branch !== undefined ? String(mergedParams.branch) : activeBranch;
+  const revisionKeyAtSend = revisionKey(projectAtSend, branchAtSend);
+  const revisionAtSend = branchRevisions.get(revisionKeyAtSend);
+  if (method !== 'GET' && method !== 'HEAD' && revisionAtSend !== undefined) {
+    defaultHeaders['X-Model-Revision'] = String(revisionAtSend);
+  }
 
   let finalBody = body;
   if (body && typeof body === 'object' && !(body instanceof FormData) && !(body instanceof Blob)) {
@@ -105,6 +178,7 @@ export async function request<T>(url: string, options: RequestOptions = {}): Pro
 
   try {
     const response = await fetch(fullUrl, config);
+    applyModelRevisionHeader(response, revisionKeyAtSend);
 
     if (response.status === 204) return undefined as T;
 
@@ -140,6 +214,15 @@ export async function request<T>(url: string, options: RequestOptions = {}): Pro
         }
       } else if (typeof responseData === 'string' && responseData.trim()) {
         errorMessage = responseData;
+      }
+
+      if (
+        response.status === 409
+        && detail
+        && typeof detail === 'object'
+        && detail.code === 'revision_conflict'
+      ) {
+        revisionConflictCallbacks.forEach(cb => cb(detail));
       }
 
       throw new HttpError(response.status, response.statusText, errorMessage, detail);

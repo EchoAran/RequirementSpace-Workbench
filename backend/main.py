@@ -1,7 +1,9 @@
+import json
 import logging
 import os
 import socket
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 
 # Set a global default socket timeout of 5.0 seconds to prevent any connection or SSL handshake from hanging.
 socket.setdefaulttimeout(5.0)
@@ -22,10 +24,12 @@ from backend.core.logging.events import (
 
 configure_logging()
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, Response
 
-from backend.api.dependencies.ownership import require_owned_project
+from backend.application.errors import ApplicationError
+from backend.api.dependencies.operations import OperationReplay
 from backend.api.dependencies.project_access import require_project_member
 from backend.api.modules.ai_interaction.ai_add.routes import (
     draft_router as ai_object_generation_draft_router,
@@ -300,12 +304,216 @@ else:
     if "*" in origins:
         allow_credentials = False
 
+
+
+
+def _content_type(headers) -> str | None:
+    for key, value in headers:
+        if key.lower() == b"content-type":
+            return value.decode("latin-1")
+    return None
+
+
+async def _send_json(send, status_code: int, content) -> None:
+    body = json.dumps(content, ensure_ascii=False).encode("utf-8")
+    await send(
+        {
+            "type": "http.response.start",
+            "status": status_code,
+            "headers": [
+                (b"content-type", b"application/json; charset=utf-8"),
+                (b"content-length", str(len(body)).encode("ascii")),
+            ],
+        }
+    )
+    await send({"type": "http.response.body", "body": body, "more_body": False})
+
+
+def _with_revision_header(headers, operation, status_code: int):
+    filtered = [
+        (key, value) for key, value in headers if key.lower() != b"x-model-revision"
+    ]
+    if status_code < 400 and operation.model_revision is not None:
+        filtered.append(
+            (b"x-model-revision", str(operation.model_revision).encode("ascii"))
+        )
+    return filtered
+
+
+async def _send_error(send, error: ApplicationError, operation) -> None:
+    body = json.dumps({"detail": error.detail}, ensure_ascii=False).encode("utf-8")
+    headers = _with_revision_header(
+        [
+            (b"content-type", b"application/json; charset=utf-8"),
+            (b"content-length", str(len(body)).encode("ascii")),
+        ],
+        operation,
+        error.status_code,
+    )
+    await send(
+        {"type": "http.response.start", "status": error.status_code, "headers": headers}
+    )
+    await send({"type": "http.response.body", "body": body, "more_body": False})
+
+
+class OperationCommitMiddleware:
+    """在响应发出前完成业务提交。
+
+    普通写请求在 ``http.response.start`` 之前提交（4xx 回滚），失败映射为明确错误，
+    客户端不会先收到成功响应；需要回放完整响应体的幂等请求缓冲到提交完成后再发送。
+    业务协议本身仍在 Session 提交边界内，这里只决定提交时机与传输结果。
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        state = {
+            "operation": None,
+            "capture": False,
+            "started": False,
+            "replaced": False,
+            "messages": [],
+        }
+
+        async def send_downstream(message):
+            if state["replaced"]:
+                return
+            if message["type"] == "http.response.start" and not state["started"]:
+                state["started"] = True
+                # 操作上下文由请求依赖在响应生成前建立，这里才拿得到。
+                operation = scope.get("state", {}).get("operation")
+                state["operation"] = operation
+                if operation is None or not operation.mutable:
+                    await send(message)
+                    return
+                state["capture"] = bool(operation.defer_commit)
+                if state["capture"]:
+                    state["messages"].append(message)
+                    return
+                await self._commit(operation, message["status"], send, state)
+                if state["replaced"]:
+                    return
+                await send(
+                    {
+                        **message,
+                        "headers": _with_revision_header(
+                            message.get("headers", []), operation, message["status"]
+                        ),
+                    }
+                )
+                return
+            if state["capture"] and message["type"] == "http.response.body":
+                state["messages"].append(message)
+                return
+            await send(message)
+
+        await self.app(scope, receive, send_downstream)
+
+        operation = state["operation"]
+        if not state["capture"] or not state["started"] or operation is None:
+            return
+
+        start = state["messages"][0] if state["messages"] else None
+        body = b"".join(
+            message.get("body", b"")
+            for message in state["messages"][1:]
+            if message["type"] == "http.response.body"
+        )
+        status_code = start["status"] if start is not None else 500
+        headers = list(start.get("headers", [])) if start is not None else []
+        content_type = _content_type(headers)
+        media_type = content_type.split(";", 1)[0].strip() if content_type else None
+
+        operation.response_status = status_code
+        operation.response_media_type = media_type
+        if status_code < 400:
+            operation.response_body = body.decode("utf-8", "replace")
+
+        await self._commit(operation, status_code, send, state)
+        if state["replaced"]:
+            return
+
+        await send(
+            {
+                "type": "http.response.start",
+                "status": status_code,
+                "headers": _with_revision_header(headers, operation, status_code),
+            }
+        )
+        await send({"type": "http.response.body", "body": body, "more_body": False})
+
+    @staticmethod
+    async def _commit(operation, status_code: int, send, state) -> None:
+        session = operation.session
+        if session is None:
+            return
+        try:
+            operation.defer_commit = False
+            if status_code >= 400:
+                await session.rollback()
+            else:
+                await session.commit()
+        except OperationReplay as replay:
+            state["replaced"] = True
+            payload = (
+                replay.body.encode("utf-8")
+                if isinstance(replay.body, str)
+                else replay.body
+            )
+            replay_operation = SimpleNamespace(
+                model_revision=replay.model_revision,
+            )
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": replay.status_code,
+                    "headers": _with_revision_header(
+                        [
+                            (
+                                b"content-type",
+                                (replay.media_type or "application/json").encode("latin-1"),
+                            ),
+                            (b"content-length", str(len(payload)).encode("ascii")),
+                        ],
+                        replay_operation,
+                        replay.status_code,
+                    ),
+                }
+            )
+            await send(
+                {"type": "http.response.body", "body": payload, "more_body": False}
+            )
+        except ApplicationError as error:
+            state["replaced"] = True
+            await _send_error(send, error, operation)
+        except Exception:
+            state["replaced"] = True
+            logger.exception("operation_commit_failed")
+            await _send_error(
+                send,
+                ApplicationError("internal_error", 500, detail="internal_error"),
+                operation,
+            )
+        finally:
+            await session.close()
+
+
+app.add_middleware(OperationCommitMiddleware)
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
     allow_credentials=allow_credentials,
     allow_methods=["*"],
     allow_headers=["*"],
+    # 浏览器跨域读取修订/游标：不 expose 则前端读不到承诺的版本头。
+    expose_headers=["X-Model-Revision", "X-Activity-Cursor"],
 )
 
 import traceback
@@ -469,6 +677,64 @@ async def http_exception_handler(request: Request, exc: HTTPException):
     )
 
 
+@app.exception_handler(OperationReplay)
+async def operation_replay_handler(request: Request, exc: OperationReplay):
+    return Response(
+        content=exc.body,
+        status_code=exc.status_code,
+        media_type=exc.media_type,
+    )
+
+
+@app.exception_handler(ApplicationError)
+async def application_error_handler(request: Request, exc: ApplicationError):
+    import uuid
+
+    if exc.status_code >= 500:
+        request_id = getattr(request.state, "request_id", None) or str(uuid.uuid4())
+        set_log_context(request_id=request_id)
+
+        log_event(
+            logger,
+            logging.ERROR,
+            "request",
+            HTTP_EXCEPTION_CAUGHT,
+            "HTTP exception caught",
+            method=request.method,
+            path=_request_log_path(request),
+            status_code=exc.status_code,
+            error_type=type(exc).__name__,
+            error_detail=sanitize_message(str(exc.detail)),
+        )
+
+        origin = request.headers.get("origin", "*")
+        if origins and "*" not in origins and origin not in origins:
+            origin = origins[0] if origins else "*"
+
+        response = JSONResponse(
+            status_code=exc.status_code,
+            content={
+                "detail": "Internal Server Error",
+                "request_id": request_id,
+                "message": "An unhandled exception occurred in the backend."
+            }
+        )
+
+        response.headers["X-Request-ID"] = request_id
+        response.headers["Access-Control-Allow-Origin"] = origin
+        response.headers["Access-Control-Allow-Credentials"] = "true" if allow_credentials else "false"
+        response.headers["Access-Control-Allow-Methods"] = "*"
+        response.headers["Access-Control-Allow-Headers"] = "*"
+
+        return response
+
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": exc.detail},
+    )
+
+
+
 
 from backend.api.dependencies.auth import require_admin
 from backend.api.dependencies.llm import get_llm_context
@@ -589,7 +855,7 @@ app.include_router(ai_add_session_router)
 app.include_router(ai_object_generation_draft_router)
 app.include_router(ai_explain_router)
 app.include_router(project_interview_router)
-app.include_router(node_status_router, dependencies=[Depends(require_owned_project)])
+app.include_router(node_status_router)
 app.include_router(collaboration_summary_router, dependencies=[Depends(require_project_member)])
 app.include_router(collaboration_tasks_router, dependencies=[Depends(require_project_member)])
 app.include_router(user_tasks_router)

@@ -6,7 +6,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from backend.api.modules.optimistic_lock.snapshot_service import snapshot_service
+from backend.api.modules.optimistic_lock.public import snapshot_service
 from backend.api.modules.requirements_core.domain_rule.domain.model_invariants import (
     validate_parent_hierarchy,
     validate_rule_confirmation_status,

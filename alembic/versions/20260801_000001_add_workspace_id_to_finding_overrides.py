@@ -11,7 +11,7 @@ import sqlalchemy as sa
 
 
 revision: str = '20260801_000001'
-down_revision: Union[str, Sequence[str], None] = '20260730_200000'
+down_revision: Union[str, Sequence[str], None] = '20260731_000000'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

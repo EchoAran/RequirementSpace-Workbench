@@ -1,5 +1,6 @@
 from sqlalchemy import delete, func, select
 
+from backend.application.operations import mark_model_change
 from backend.database.model import (
     ActorModel,
     BusinessObjectAttributeModel,
@@ -44,7 +45,9 @@ class GraphPatchEngine:
                     return int(part_val)
             raise ValueError(f"Cannot resolve reference ID '{val}' for kind '{kind}'")
 
-        await self._delete_nodes(
+        # 只登记 Core 写入（删除行、关联表插入）造成的事实变化：ORM 实体的新增/更新
+        # 由共同 flush 检测，同值更新不会产生修改历史，因此不会制造模型修订。
+        core_changed = await self._delete_nodes(
             project_id,
             patch.get("deleteNodes", []),
             session,
@@ -68,11 +71,17 @@ class GraphPatchEngine:
             workspace_id=workspace_id,
         )
 
-        await self._add_links(
+        core_changed = await self._add_links(
             patch.get("addLinks", []),
             resolve_id,
             session,
-        )
+        ) or core_changed
+        if core_changed:
+            mark_model_change(
+                session,
+                workspace_id=workspace_id,
+                project_id=project_id,
+            )
 
     @staticmethod
     async def _update_nodes(project_id: int, nodes: list, resolve_id, session, workspace_id: int) -> None:
@@ -366,7 +375,8 @@ class GraphPatchEngine:
             )
         )
 
-    async def _delete_nodes(self, project_id: int, nodes: list, session, workspace_id: int) -> None:
+    async def _delete_nodes(self, project_id: int, nodes: list, session, workspace_id: int) -> bool:
+        changed = False
         for node in nodes:
             kind = node.get("kind")
             node_id_val = (
@@ -379,13 +389,14 @@ class GraphPatchEngine:
 
             node_id = int(node_id_val)
             if kind == "actor":
-                await session.execute(
+                result = await session.execute(
                     delete(ActorModel).where(
                         ActorModel.id == node_id,
                         ActorModel.project_id == project_id,
                         ActorModel.workspace_id == workspace_id,
                     )
                 )
+                changed = changed or bool(result.rowcount)
             elif kind == "feature":
                 feature = await session.scalar(select(FeatureModel).where(
                     FeatureModel.id == node_id,
@@ -394,33 +405,39 @@ class GraphPatchEngine:
                 ))
                 if feature is not None:
                     await self._delete_feature_recursive(feature.id, session)
+                    changed = True
             elif kind == "scenario":
-                await session.execute(
+                result = await session.execute(
                     delete(ScenarioModel).where(
                         ScenarioModel.id == node_id,
                         ScenarioModel.project_id == project_id,
                         ScenarioModel.workspace_id == workspace_id,
                     )
                 )
+                changed = changed or bool(result.rowcount)
             elif kind == "business_object":
-                await session.execute(
+                result = await session.execute(
                     delete(BusinessObjectModel).where(
                         BusinessObjectModel.id == node_id,
                         BusinessObjectModel.project_id == project_id,
                         BusinessObjectModel.workspace_id == workspace_id,
                     )
                 )
+                changed = changed or bool(result.rowcount)
             elif kind == "flow":
-                await session.execute(
+                result = await session.execute(
                     delete(FlowModel).where(
                         FlowModel.id == node_id,
                         FlowModel.project_id == project_id,
                         FlowModel.workspace_id == workspace_id,
                     )
                 )
+                changed = changed or bool(result.rowcount)
+        return changed
 
     @staticmethod
-    async def _add_links(links: list, resolve_id, session) -> None:
+    async def _add_links(links: list, resolve_id, session) -> bool:
+        changed = False
         for link in links:
             source_id = (
                 link.get("sourceId")
@@ -460,6 +477,7 @@ class GraphPatchEngine:
                             actor_id=actor_id,
                         )
                     )
+                    changed = True
             elif link_type in ("flow_feature_relation", "flow_feature"):
                 if "feature" in str(source_id) or "flow" in str(target_id):
                     flow_id = resolve_id(target_id, "flow")
@@ -480,6 +498,8 @@ class GraphPatchEngine:
                             feature_id=feature_id,
                         )
                     )
+                    changed = True
+        return changed
 
     async def _delete_feature_recursive(self, feature_id: int, session) -> None:
         """Helper to recursively delete feature and all its subfeatures."""

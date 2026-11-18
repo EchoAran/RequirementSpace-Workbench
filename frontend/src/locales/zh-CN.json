@@ -16,7 +16,8 @@
     "timeoutStatus": "请求超时",
     "timeoutMessage": "请求超时，后台任务执行时间过长，请稍后重试。",
     "networkStatus": "网络错误",
-    "networkMessage": "网络连接失败，请检查服务是否正常启动。"
+    "networkMessage": "网络连接失败，请检查服务是否正常启动。",
+    "revisionConflict": "需求模型已被其他操作更新，请基于最新内容重试。"
   },
   "findingText": {
     "GENERATE_RULES": {

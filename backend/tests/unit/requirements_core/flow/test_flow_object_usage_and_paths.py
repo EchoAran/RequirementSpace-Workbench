@@ -1,7 +1,6 @@
 """Unit tests for FlowObjectUsageService and PathProjectionService."""
 
 import pytest
-from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -12,6 +11,7 @@ from backend.api.modules.requirements_core.flow.application.flow_object_usage_se
 from backend.api.modules.requirements_core.flow.application.path_projection_service import (
     PathProjectionService,
 )
+from backend.application.errors import ApplicationError
 from backend.database.database import Base
 from backend.database.model import (
     BranchWorkspaceModel,
@@ -109,14 +109,16 @@ async def test_path_projection_service_computes_paths_and_handles_missing_flow(a
     assert res.paths[0].step_ids == [step1.id, step2.id]
     assert res.paths[0].transition_ids == [trans.id]
 
-    with pytest.raises(HTTPException) as exc:
+    with pytest.raises(ApplicationError) as exc:
         await service.get_path_projections(
             project_id=proj.id,
             flow_id=99999,
             session=session,
             workspace_id=ws.id,
         )
+    assert exc.value.code == "flow_not_found"
     assert exc.value.status_code == 404
+    assert exc.value.detail == "Flow not found"
 
 
 @pytest.mark.asyncio
@@ -245,11 +247,13 @@ async def test_flow_object_usage_service_projects_inputs_outputs_and_cross_flow_
     assert payment_proj.other_flow_names == []
 
     # Non-existent flow returns 404
-    with pytest.raises(HTTPException) as exc:
+    with pytest.raises(ApplicationError) as exc:
         await service.get_flow_object_usage(
             project_id=proj.id,
             flow_id=88888,
             session=session,
             workspace_id=ws.id,
         )
+    assert exc.value.code == "flow_not_found"
     assert exc.value.status_code == 404
+    assert exc.value.detail == "Flow not found"

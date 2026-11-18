@@ -1,4 +1,4 @@
-from fastapi import HTTPException
+from backend.application.errors import ApplicationError
 
 from .common import (
     _add_decision_notification,
@@ -78,8 +78,9 @@ async def decide_conflict_task(
         task.status = "rejected"
         action_type = "task_rejected"
     else:
-        raise HTTPException(
-            status_code=400,
+        raise ApplicationError(
+            "invalid_task_decision",
+            400,
             detail="Invalid decision. Must be approve or reject.",
         )
 

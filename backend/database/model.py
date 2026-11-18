@@ -345,6 +345,12 @@ class ProjectModel(TimestampMixin, Base):
     user_requirements: Mapped[str] = mapped_column(Text, default="", nullable=False)
     kano_status: Mapped[str] = mapped_column(String(50), default="missing", nullable=False)
     unlocked_stages: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    activity_sequence: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        server_default="0",
+        nullable=False,
+    )
 
     perception_slots: Mapped[list[PerceptionSlotModel]] = relationship(
         back_populates="project",
@@ -781,6 +787,18 @@ class BranchWorkspaceModel(TimestampMixin, Base):
     user_requirements: Mapped[str] = mapped_column(Text, default="", nullable=False)
     kano_status: Mapped[str] = mapped_column(String(50), default="missing", nullable=False)
     unlocked_stages: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    model_revision: Mapped[int] = mapped_column(
+        Integer,
+        default=1,
+        server_default="1",
+        nullable=False,
+    )
+    activity_sequence: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        server_default="0",
+        nullable=False,
+    )
 
     # Relationships
     project: Mapped[ProjectModel] = relationship(back_populates="workspaces")
@@ -2449,6 +2467,91 @@ class MergeCommentModel(TimestampMixin, Base):
 
     merge_request: Mapped[MergeRequestModel] = relationship(back_populates="comments")
     author: Mapped[UserModel | None] = relationship(foreign_keys=[author_user_id])
+
+class OperationReceiptModel(Base):
+    """幂等回执：一次已成功提交的业务操作在固定命名空间内的原始结果。"""
+
+    __tablename__ = "operation_receipts"
+    __table_args__ = (
+        UniqueConstraint("namespace_hash", name="uq_operation_receipts_namespace_hash"),
+        Index("ix_operation_receipts_created_at", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    namespace_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    actor_user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    operation_id: Mapped[str] = mapped_column(String(200), nullable=False)
+    resource_scope: Mapped[str] = mapped_column(String(500), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(200), nullable=False)
+    request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    response_status: Mapped[int] = mapped_column(Integer, nullable=False)
+    response_media_type: Mapped[str] = mapped_column(String(120), nullable=False)
+    response_body: Mapped[str] = mapped_column(Text, nullable=False)
+    # 首次成功提交的版本元数据：重放时原样呈现，避免丢失 X-Model-Revision/活动游标。
+    model_revision: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    activity_cursor: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=beijing_now,
+        nullable=False,
+    )
+
+
+class ActivityEventModel(Base):
+    """项目/工作区有序活动流；只保存引用与影响标记，不复制需求 diff。"""
+
+    __tablename__ = "activity_events"
+    __table_args__ = (
+        UniqueConstraint(
+            "scope_type",
+            "scope_id",
+            "sequence",
+            name="uq_activity_events_scope_sequence",
+        ),
+        Index("ix_activity_events_scope_lookup", "scope_type", "scope_id", "sequence"),
+        Index("ix_activity_events_created_at", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    scope_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    scope_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    sequence: Mapped[int] = mapped_column(Integer, nullable=False)
+    event_type: Mapped[str] = mapped_column(String(200), nullable=False)
+    actor_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    project_id: Mapped[int | None] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    workspace_id: Mapped[int | None] = mapped_column(
+        ForeignKey("branch_workspaces.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    resource_refs: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    requires_projection: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    audit_log_id: Mapped[int | None] = mapped_column(
+        ForeignKey("audit_logs.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    receipt_id: Mapped[int | None] = mapped_column(
+        ForeignKey("operation_receipts.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=beijing_now,
+        nullable=False,
+    )
+
 
 @event.listens_for(ProjectModel, 'after_insert')
 def auto_create_project_owner_member(mapper, connection, target):

@@ -13,6 +13,7 @@ if "LLM_CONFIG_ENCRYPTION_KEY" not in os.environ:
 from backend.database.database import Base, get_session
 from backend.database.model import BranchWorkspaceModel, ProjectModel, RequirementBranchModel
 from backend.main import app
+from backend.tests.support.revision_client import SyncRevisionClient
 
 DATABASE_URL = "sqlite+aiosqlite:///:memory:"
 
@@ -49,7 +50,7 @@ async def test_db():
 @pytest.fixture
 async def client_with_auth(test_db):
     """Setup authenticated test client and a project owned by the user."""
-    client = TestClient(app)
+    client = SyncRevisionClient(TestClient(app))
 
     reg_payload = {
         "email": "rules_tester@requirementspace.internal",

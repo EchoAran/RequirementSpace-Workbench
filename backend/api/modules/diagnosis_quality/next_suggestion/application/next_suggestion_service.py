@@ -1,5 +1,6 @@
-from fastapi import BackgroundTasks
 from sqlalchemy import select
+
+from backend.application.background import BackgroundTaskScheduler
 
 from backend.api.modules.diagnosis_quality.perception.application.invalidation import (
     mark_perception_jobs_stale,
@@ -49,7 +50,7 @@ class NextSuggestionService:
         project_id: int,
         stage: str,
         session,
-        background_tasks: BackgroundTasks | None,
+        background_tasks: BackgroundTaskScheduler | None,
         public_project_id: str,
         include_perception: bool,
         transition_code: str | None,
@@ -137,7 +138,7 @@ class NextSuggestionService:
         project_id: int,
         stage: str,
         session,
-        background_tasks: BackgroundTasks | None,
+        background_tasks: BackgroundTaskScheduler | None,
         public_project_id: str,
         include_perception: bool,
         workspace_id: int,
@@ -179,7 +180,7 @@ class NextSuggestionService:
         stage: str,
         session,
         workspace_id: int,
-        background_tasks: BackgroundTasks | None = None,
+        background_tasks: BackgroundTaskScheduler | None = None,
         public_project_id: str | None = None,
         include_perception: bool = False,
     ) -> dict:
@@ -229,7 +230,7 @@ class NextSuggestionService:
         stage: str,
         session,
         workspace_id: int,
-        background_tasks: BackgroundTasks | None = None,
+        background_tasks: BackgroundTaskScheduler | None = None,
         public_project_id: str | None = None,
     ) -> dict:
         stage = self._normalize_stage(stage)

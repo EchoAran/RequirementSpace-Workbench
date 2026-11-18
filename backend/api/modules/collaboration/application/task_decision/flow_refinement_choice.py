@@ -1,6 +1,9 @@
-from fastapi import HTTPException
-
-from backend.api.modules.decision_workflow.public import ChoiceService
+from backend.api.modules.decision_workflow.public import (
+    AcceptChoiceCommand,
+    ChoiceService,
+    RejectChoiceCommand,
+)
+from backend.application.errors import ApplicationError
 
 from .common import _add_decision_notification, _record_task_decision
 from .single import _supersede_changed_single_task
@@ -51,11 +54,13 @@ async def decide_flow_refinement_choice_task(
             or payload.get("context_hash")
         )
         acceptance = await choice_service.accept_choice(
-            project_id,
-            int(task.target_id),
+            AcceptChoiceCommand(
+                project_id=project_id,
+                choice_id=int(task.target_id),
+                workspace_id=snapshot["snapshot"]["workspace_id"],
+                expected_workspace_version=expected_version,
+            ),
             session,
-            workspace_id=snapshot["snapshot"]["workspace_id"],
-            expected_workspace_version=expected_version,
         )
         if acceptance.is_stale:
             await _supersede_changed_single_task(
@@ -70,15 +75,19 @@ async def decide_flow_refinement_choice_task(
         action_type = "task_approved"
     elif decision == "reject":
         await choice_service.reject_choice(
-            project_id,
-            int(task.target_id),
+            RejectChoiceCommand(
+                project_id=project_id,
+                choice_id=int(task.target_id),
+                workspace_id=snapshot["snapshot"]["workspace_id"],
+            ),
             session,
         )
         task.status = "rejected"
         action_type = "task_rejected"
     else:
-        raise HTTPException(
-            status_code=400,
+        raise ApplicationError(
+            "invalid_task_decision",
+            400,
             detail="Invalid decision. Must be approve or reject.",
         )
 

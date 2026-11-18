@@ -97,6 +97,9 @@ def run_migrations_online() -> None:
         poolclass=pool.NullPool,
         connect_args=connect_args,
     )
+    # 迁移引擎自行发出 BEGIN；标记后跳过 backend.database.database 的全局 begin 监听，
+    # 避免同一事务重复 BEGIN。
+    connectable._explicit_sqlite_begin = True
 
     from sqlalchemy import event
 

@@ -229,7 +229,7 @@ def _strategy_label(error, resolved_strategies) -> str:
             strategy_label = strategy.label
     if strategy_label:
         return strategy_label
-    from backend.api.modules.project_configuration.application.generation_strategy_config_service import (
+    from backend.api.modules.project_configuration.public import (
         DEFAULT_STRATEGIES,
     )
 

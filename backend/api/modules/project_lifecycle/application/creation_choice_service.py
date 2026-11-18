@@ -13,11 +13,12 @@ from backend.api.modules.decision_workflow.public import (
     GenerationCandidate,
     GenerationChoiceSettings,
     GenerativeDraftStore,
-    _build_choice_group_response,
+    build_choice_group_response,
     get_generation_choice_applier,
     run_candidate_generation,
 )
 from backend.api.modules.project_lifecycle.application.blank_service import BlankProjectService
+from backend.api.modules.project_lifecycle.application.contracts import CreateBlankProjectCommand
 from backend.api.modules.project_lifecycle.application.creation_service import ProjectCreationService
 from backend.core.llm_locale_validation import LLMContentLocaleMismatchError
 from backend.database.model import ChoiceGroupModel, ChoiceModel
@@ -276,7 +277,7 @@ class ProjectCreationChoiceGroupService:
         if not (knowledge_workspace_id and KNOWLEDGE_BASE_ENABLED and session):
             return None
 
-        from fastapi import HTTPException
+        from backend.application.errors import ApplicationError
 
         from backend.database.model import KnowledgeWorkspaceModel
         from backend.services.knowledge.context_builder import KnowledgeContextBuilder
@@ -288,11 +289,11 @@ class ProjectCreationChoiceGroupService:
         )
         workspace = ws_res.scalar_one_or_none()
         if not workspace:
-            raise HTTPException(status_code=404, detail="workspace_not_found")
+            raise ApplicationError("workspace_not_found", 404)
         if workspace.owner_user_id != owner_user_id:
-            raise HTTPException(status_code=403, detail="forbidden")
+            raise ApplicationError("forbidden", 403)
         if workspace.status != "active":
-            raise HTTPException(status_code=400, detail="workspace_inactive")
+            raise ApplicationError("workspace_inactive", 400)
 
         query_parts = [user_requirements]
         if user_feedback:
@@ -619,21 +620,21 @@ class ProjectCreationChoiceGroupService:
         await self._mark_onboarding_choice_group_deferred(
             group_id,
             payload,
-            project_id=project_result["project_id"],
+            project_id=project_result.project_id,
             migrated_group_id=group.id,
             owner_user_id=owner_user_id,
             session=session,
         )
 
-        migrated_group = _build_choice_group_response(
+        migrated_group = build_choice_group_response(
             group,
             created_choices,
-            project_public_id=project_result["project_id"],
+            project_public_id=project_result.project_id,
         )
         return {
-            "project_id": project_result["project_id"],
-            "project_name": project_result["project_name"],
-            "project_description": project_result["project_description"],
+            "project_id": project_result.project_id,
+            "project_name": project_result.project_name,
+            "project_description": project_result.project_description,
             "choice_group": migrated_group,
             "message": "project_created_with_deferred_choice_group",
         }
@@ -667,15 +668,15 @@ class ProjectCreationChoiceGroupService:
         session: AsyncSession | None,
     ) -> tuple[dict, int]:
         project_result = await self._blank_project_service.create_project(
-            user_requirements=payload.get("user_requirements", ""),
-            project_name=None,
-            project_description=None,
-            owner_user_id=owner_user_id,
-            session=session,
+            CreateBlankProjectCommand(
+                user_requirements=payload.get("user_requirements", ""),
+                owner_user_id=owner_user_id,
+            ),
+            session,
         )
         from backend.database.model import ProjectModel
 
-        project_id = project_result["project_id"]
+        project_id = project_result.project_id
         statement = select(ProjectModel.id).where(
             ProjectModel.public_id == project_id
         )

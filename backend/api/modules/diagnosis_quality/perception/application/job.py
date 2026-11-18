@@ -1,5 +1,6 @@
-from fastapi import BackgroundTasks
 from sqlalchemy import select
+
+from backend.application.background import BackgroundTaskScheduler
 from sqlalchemy.exc import IntegrityError
 
 from backend.core.detectors.issue_context_loader import (
@@ -25,7 +26,7 @@ class PerceptionJobService:
         project_id: int,
         session,
         workspace_id: int,
-        background_tasks: BackgroundTasks | None = None,
+        background_tasks: BackgroundTaskScheduler | None = None,
         public_project_id: str | None = None,
     ) -> NextSuggestion | None:
         context = await load_issue_project_context(
@@ -87,7 +88,7 @@ class PerceptionJobService:
         project_id: int,
         session,
         workspace_id: int,
-        background_tasks: BackgroundTasks | None = None,
+        background_tasks: BackgroundTaskScheduler | None = None,
         public_project_id: str | None = None,
     ) -> NextSuggestion | None:
         context = await load_issue_project_context(
@@ -182,7 +183,7 @@ class PerceptionJobService:
     async def _activate_and_schedule_job(
         self,
         job,
-        background_tasks: BackgroundTasks,
+        background_tasks: BackgroundTaskScheduler,
         session,
         *,
         clear_result: bool,
@@ -208,7 +209,7 @@ class PerceptionJobService:
         target_id: str,
         context_hash: str,
         session,
-        background_tasks: BackgroundTasks | None,
+        background_tasks: BackgroundTaskScheduler | None,
         workspace_id: int,
     ):
         from backend.database.model import PerceptionJobModel
@@ -257,7 +258,7 @@ class PerceptionJobService:
         target_id: str,
         context_hash: str,
         session,
-        background_tasks: BackgroundTasks | None,
+        background_tasks: BackgroundTaskScheduler | None,
         workspace_id: int,
     ) -> NextSuggestion:
         active_job = await self._load_active_stage_job(
@@ -307,7 +308,7 @@ class PerceptionJobService:
         *,
         project_id: int,
         session,
-        background_tasks: BackgroundTasks | None,
+        background_tasks: BackgroundTaskScheduler | None,
         public_project_id: str | None,
     ) -> NextSuggestion | None:
         if job.status == PerceptionJobStatus.DONE_EMPTY.value:
@@ -352,7 +353,7 @@ class PerceptionJobService:
         target_id: str,
         context_hash: str,
         session,
-        background_tasks: BackgroundTasks | None,
+        background_tasks: BackgroundTaskScheduler | None,
         workspace_id: int,
         public_project_id: str | None = None,
     ) -> NextSuggestion | None:
@@ -400,7 +401,7 @@ class PerceptionJobService:
 
     async def _schedule_perception_job(
         self,
-        background_tasks: BackgroundTasks,
+        background_tasks: BackgroundTaskScheduler,
         session,
         job_id: int,
     ) -> None:

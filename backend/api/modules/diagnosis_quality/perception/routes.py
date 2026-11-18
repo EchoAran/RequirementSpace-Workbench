@@ -17,7 +17,7 @@ from backend.api.modules.diagnosis_quality.perception.schemas import (
     PerceptionSlotFillingDraftDiscardResponse,
     PerceptionSlotFillingDraftResponse,
 )
-from backend.api.modules.version_control.dependencies import reject_commit_write
+from backend.api.dependencies.version_control import reject_commit_write
 from backend.database.database import get_session
 from backend.database.model import GenerativeDraftModel, UserModel
 
@@ -68,8 +68,8 @@ PERCEPTION_SLOT_FILLING_ERRORS = {
 
 async def _resolve_write_branch(session, project_id: int, branch: str | None, user_id: int):
     """解析分支写入上下文；受保护分支（含 main）拒绝直接写入。"""
+    from backend.api.dependencies.version_control import map_branch_error
     from backend.api.modules.version_control.public import (
-        map_branch_error,
         resolve_branch_context,
     )
     try:

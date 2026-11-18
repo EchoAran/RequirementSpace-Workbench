@@ -40,7 +40,8 @@ async def _resolve_shadow_workspace(
     user_id: int,
     require_write: bool = False,
 ) -> int:
-    from backend.api.modules.version_control.public import map_branch_error, resolve_branch_context
+    from backend.api.dependencies.version_control import map_branch_error
+    from backend.api.modules.version_control.public import resolve_branch_context
 
     try:
         _, workspace, permissions = await session.run_sync(

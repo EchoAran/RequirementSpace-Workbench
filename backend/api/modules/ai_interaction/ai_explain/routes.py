@@ -67,7 +67,7 @@ async def explain(
                 raise HTTPException(status_code=404, detail=error_str)
             if error_str in EXPLAIN_ERRORS or error_str.startswith("unsupported_target_type"):
                 raise HTTPException(status_code=400, detail=error_str)
-            from backend.api.modules.version_control.public import map_branch_error
+            from backend.api.dependencies.version_control import map_branch_error
             if "branch" in error_str.lower() or "workspace" in error_str.lower():
                 raise map_branch_error(error)
             logger.exception("Unexpected ValueError in explain: %s", error_str)

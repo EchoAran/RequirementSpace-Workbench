@@ -9,10 +9,39 @@ ALLOWED_SHIMS = set()
 # Registered core -> api imports (from dependency_exceptions.md)
 ALLOWED_CORE_TO_API_EXCEPTIONS = set()
 
+# Modules whose cross-module imports must go through public/ports facades.
+MODULE_NAMES = [
+    "ai_interaction",
+    "auth_account",
+    "collaboration",
+    "decision_workflow",
+    "diagnosis_quality",
+    "optimistic_lock",
+    "preview_convergence",
+    "project_configuration",
+    "project_knowledge",
+    "project_lifecycle",
+    "requirements_core",
+    "version_control",
+]
+
+# Modules that expose an HTTP-facing public facade with additional ports.
+MODULES_WITH_PORTS = {
+    "decision_workflow",
+    "diagnosis_quality",
+    "preview_convergence",
+    "project_lifecycle",
+    "requirements_core",
+}
+
+# HTTP-only names that must not appear in backend/api/modules/**/application/**.
+HTTP_ONLY_NAMES = {"Depends", "HTTPException", "Request", "BackgroundTasks"}
+
+
 class ImportVisitor(ast.NodeVisitor):
     def __init__(self, file_path: Path):
         self.file_path = file_path
-        # Compute relative path in POSIX style (e.g. backend/core/foo.py)
+        # Compute relative path in POSIX style (e.g., backend/core/foo.py)
         try:
             self.rel_path = file_path.relative_to(BACKEND_DIR.parent).as_posix()
         except ValueError:
@@ -21,15 +50,15 @@ class ImportVisitor(ast.NodeVisitor):
 
     def visit_Import(self, node):
         for alias in node.names:
-            self._check_import(alias.name)
+            self._check_import(alias.name, node.lineno)
         self.generic_visit(node)
 
     def visit_ImportFrom(self, node):
         if node.module:
-            self._check_import(node.module)
+            self._check_import(node.module, node.lineno)
         self.generic_visit(node)
 
-    def _check_import(self, module_name: str):
+    def _check_import(self, module_name: str, lineno: int):
         # 0. Test files are exempt from encapsulation rules
         if self.rel_path.startswith("backend/tests/"):
             return
@@ -43,112 +72,73 @@ class ImportVisitor(ast.NodeVisitor):
                         "Domain core must not depend on API layers."
                     )
 
-        # 2. Rule: auth_account internal encapsulation restriction
-        is_in_auth_account = self.rel_path.startswith("backend/api/modules/auth_account/")
+        # 2. Rule: application layer must not depend on HTTP or HTTP dependencies.
+        if "/application/" in self.rel_path:
+            if module_name == "fastapi" or module_name.startswith("fastapi."):
+                self.violations.append(
+                    f"Application-layer violation: {self.rel_path}:{lineno} imports {module_name}. "
+                    "Application services must be transport agnostic."
+                )
+            if module_name == "starlette" or module_name.startswith("starlette."):
+                self.violations.append(
+                    f"Application-layer violation: {self.rel_path}:{lineno} imports {module_name}. "
+                    "Application services must be transport agnostic."
+                )
+            if module_name.startswith("backend.api.dependencies"):
+                self.violations.append(
+                    f"Application-layer violation: {self.rel_path}:{lineno} imports {module_name}. "
+                    "Application services must not depend on HTTP dependencies."
+                )
+
+        # 3. Rule: cross-module imports must use public/ports facades.
         is_allowed_shim = self.rel_path in ALLOWED_SHIMS
         is_composition_root = self.rel_path == "backend/main.py"
+        if is_allowed_shim or is_composition_root:
+            return
 
-        if not is_in_auth_account and not is_allowed_shim and not is_composition_root:
-            # Match imports like backend.api.modules.auth_account.application.*
-            prefix = "backend.api.modules.auth_account"
-            if module_name.startswith(prefix):
-                # The only allowed external import suffix is .public or the package root itself
-                sub_path = module_name[len(prefix):].lstrip(".")
-                if sub_path and not sub_path.startswith("public"):
-                    self.violations.append(
-                        f"Encapsulation violation: {self.rel_path} imports internal {module_name}. "
-                        "Must import from backend.api.modules.auth_account.public instead."
-                    )
+        prefix = "backend.api.modules."
+        if not module_name.startswith(prefix):
+            return
 
-        # 3. Rule: project_lifecycle internal encapsulation restriction
-        is_in_project_lifecycle = self.rel_path.startswith("backend/api/modules/project_lifecycle/")
+        parts = module_name[len(prefix):].split(".")
+        target_module = parts[0]
+        if target_module not in MODULE_NAMES:
+            return
 
-        if not is_in_project_lifecycle and not is_allowed_shim and not is_composition_root:
-            # Match imports like backend.api.modules.project_lifecycle.application.*
-            prefix = "backend.api.modules.project_lifecycle"
-            if module_name.startswith(prefix):
-                # The only allowed external import suffix is .public or .ports or the package root itself
-                sub_path = module_name[len(prefix):].lstrip(".")
-                if sub_path and not (sub_path.startswith("public") or sub_path.startswith("ports")):
-                    self.violations.append(
-                        f"Encapsulation violation: {self.rel_path} imports internal {module_name}. "
-                        "Must import from backend.api.modules.project_lifecycle.public or ports instead."
-                    )
+        current_module = None
+        rel_parts = self.rel_path.split("/")
+        if len(rel_parts) > 3 and rel_parts[0] == "backend" and rel_parts[1] == "api" and rel_parts[2] == "modules":
+            current_module = rel_parts[3]
 
-        # 4. Rule: requirements_core internal encapsulation restriction
-        is_in_requirements_core = self.rel_path.startswith("backend/api/modules/requirements_core/")
+        # Intra-module imports are unrestricted.
+        if current_module == target_module:
+            return
 
-        if not is_in_requirements_core and not is_allowed_shim and not is_composition_root:
-            # Match imports like backend.api.modules.requirements_core.*
-            prefix = "backend.api.modules.requirements_core"
-            if module_name.startswith(prefix):
-                # The only allowed external import suffix is .public or .ports or the package root itself
-                sub_path = module_name[len(prefix):].lstrip(".")
-                if sub_path and not (sub_path.startswith("public") or sub_path.startswith("ports")):
-                    self.violations.append(
-                        f"Encapsulation violation: {self.rel_path} imports internal {module_name}. "
-                        "Must import from backend.api.modules.requirements_core.public or ports instead."
-                    )
+        sub_path = ".".join(parts[1:])
+        if not sub_path:
+            return
 
-        # 5. Rule: decision_workflow internal encapsulation restriction
-        is_in_decision_workflow = self.rel_path.startswith("backend/api/modules/decision_workflow/")
+        allowed = sub_path.startswith("public")
+        if target_module in MODULES_WITH_PORTS and sub_path.startswith("ports"):
+            allowed = True
+        if not allowed:
+            self.violations.append(
+                f"Encapsulation violation: {self.rel_path}:{lineno} imports internal {module_name}. "
+                f"Must import from backend.api.modules.{target_module}.public"
+                + (" or ports" if target_module in MODULES_WITH_PORTS else "")
+                + " instead."
+            )
 
-        if not is_in_decision_workflow and not is_allowed_shim and not is_composition_root:
-            # Match imports like backend.api.modules.decision_workflow.*
-            prefix = "backend.api.modules.decision_workflow"
-            if module_name.startswith(prefix):
-                # The only allowed external import suffix is .public or .ports or the package root itself
-                sub_path = module_name[len(prefix):].lstrip(".")
-                if sub_path and not (sub_path.startswith("public") or sub_path.startswith("ports")):
-                    self.violations.append(
-                        f"Encapsulation violation: {self.rel_path} imports internal {module_name}. "
-                        "Must import from backend.api.modules.decision_workflow.public or ports instead."
-                    )
+    def visit_Name(self, node):
+        if self.rel_path.startswith("backend/tests/"):
+            return
+        if "/application/" in self.rel_path and node.id in HTTP_ONLY_NAMES:
+            self.violations.append(
+                f"Application-layer violation: {self.rel_path}:{node.lineno} references {node.id}. "
+                "Application services must not use HTTP types or exceptions."
+            )
+        self.generic_visit(node)
 
-        # 6. Rule: ai_interaction internal encapsulation restriction
-        is_in_ai_interaction = self.rel_path.startswith("backend/api/modules/ai_interaction/")
-
-        if not is_in_ai_interaction and not is_allowed_shim and not is_composition_root:
-            # Match imports like backend.api.modules.ai_interaction.*
-            prefix = "backend.api.modules.ai_interaction"
-            if module_name.startswith(prefix):
-                # The only allowed external import suffix is .public or the package root itself
-                sub_path = module_name[len(prefix):].lstrip(".")
-                if sub_path and not sub_path.startswith("public"):
-                    self.violations.append(
-                        f"Encapsulation violation: {self.rel_path} imports internal {module_name}. "
-                        "Must import from backend.api.modules.ai_interaction.public instead."
-                    )
-
-        # 7. Rule: diagnosis_quality internal encapsulation restriction
-        is_in_diagnosis_quality = self.rel_path.startswith("backend/api/modules/diagnosis_quality/")
-
-        if not is_in_diagnosis_quality and not is_allowed_shim and not is_composition_root:
-            # Match imports like backend.api.modules.diagnosis_quality.*
-            prefix = "backend.api.modules.diagnosis_quality"
-            if module_name.startswith(prefix):
-                # The only allowed external import suffix is .public or .ports or the package root itself
-                sub_path = module_name[len(prefix):].lstrip(".")
-                if sub_path and not (sub_path.startswith("public") or sub_path.startswith("ports")):
-                    self.violations.append(
-                        f"Encapsulation violation: {self.rel_path} imports internal {module_name}. "
-                        "Must import from backend.api.modules.diagnosis_quality.public or ports instead."
-                    )
-
-        # 8. Rule: preview_convergence internal encapsulation restriction
-        is_in_preview_convergence = self.rel_path.startswith("backend/api/modules/preview_convergence/")
-
-        if not is_in_preview_convergence and not is_allowed_shim and not is_composition_root:
-            # Match imports like backend.api.modules.preview_convergence.*
-            prefix = "backend.api.modules.preview_convergence"
-            if module_name.startswith(prefix):
-                # The only allowed external import suffix is .public or .ports or the package root itself
-                sub_path = module_name[len(prefix):].lstrip(".")
-                if sub_path and not (sub_path.startswith("public") or sub_path.startswith("ports")):
-                    self.violations.append(
-                        f"Encapsulation violation: {self.rel_path} imports internal {module_name}. "
-                        "Must import from backend.api.modules.preview_convergence.public or ports instead."
-                    )
 
 def test_architecture_dependency_rules():
     """Scan backend python files to verify module import dependency rules."""
@@ -159,7 +149,7 @@ def test_architecture_dependency_rules():
             if file.endswith(".py"):
                 file_path = Path(root) / file
 
-                with open(file_path, encoding="utf-8") as f:
+                with open(file_path, encoding="utf-8-sig") as f:
                     try:
                         tree = ast.parse(f.read(), filename=str(file_path))
                     except SyntaxError:
@@ -194,7 +184,7 @@ def test_no_legacy_imports_in_production_code():
                 if any(rel_path.startswith(ex) for ex in excluded_paths):
                     continue
 
-                with open(file_path, encoding="utf-8") as f:
+                with open(file_path, encoding="utf-8-sig") as f:
                     try:
                         tree = ast.parse(f.read(), filename=str(file_path))
                     except SyntaxError:
@@ -247,7 +237,7 @@ def test_no_circular_dependencies():
             for file in files:
                 if file.endswith(".py"):
                     file_path = Path(root) / file
-                    with open(file_path, encoding="utf-8") as f:
+                    with open(file_path, encoding="utf-8-sig") as f:
                         try:
                             tree = ast.parse(f.read(), filename=str(file_path))
                         except SyntaxError:

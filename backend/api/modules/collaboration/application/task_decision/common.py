@@ -1,5 +1,4 @@
-from fastapi import HTTPException
-
+from backend.application.errors import ApplicationError
 from backend.database.model import CollaborationTaskModel, NotificationModel
 
 
@@ -12,19 +11,22 @@ async def _load_decidable_task(
 ) -> tuple[CollaborationTaskModel, bool]:
     task = await session.get(CollaborationTaskModel, task_id)
     if not task or task.project_id != project_id:
-        raise HTTPException(
-            status_code=404,
+        raise ApplicationError(
+            "task_not_found",
+            404,
             detail="Task not found in this project.",
         )
     if task.status != "open":
-        raise HTTPException(
-            status_code=400,
+        raise ApplicationError(
+            "task_not_open",
+            400,
             detail=f"Cannot decide on a task in {task.status} status.",
         )
     is_assignee = task.assigned_to_user_id == user_id
     if not is_assignee and not is_admin_or_owner:
-        raise HTTPException(
-            status_code=403,
+        raise ApplicationError(
+            "task_permission_denied",
+            403,
             detail=(
                 "Only the assignee or a project admin/owner can decide "
                 "on this task."

@@ -5,6 +5,7 @@ Version Control Semantic Diff REST API Routes.
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.application.errors import ApplicationError
 from backend.api.dependencies.auth import get_current_user
 from backend.api.dependencies.ownership import require_project_member
 from backend.api.modules.version_control.application import diff_service
@@ -57,6 +58,8 @@ async def get_diff(
         raise HTTPException(status_code=404, detail=str(error))
     except InvalidDiffRefError as error:
         raise HTTPException(status_code=400, detail=str(error))
+    except ApplicationError:
+        raise
     except Exception as error:
         # 只读路径内部失败：记录审计以便可观测，再抛出 400 明确失败。
         await record_vc_failure_event(
@@ -96,6 +99,8 @@ async def get_entity_diff(
         raise HTTPException(status_code=404, detail=str(error))
     except InvalidDiffRefError as error:
         raise HTTPException(status_code=400, detail=str(error))
+    except ApplicationError:
+        raise
     except Exception as error:
         await record_vc_failure_event(
             project_id=owned_project.id,

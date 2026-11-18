@@ -2,7 +2,7 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from backend.core.engines.patch_engine import GraphPatchEngine
+from backend.api.modules.requirements_core.public import GraphPatchEngine
 from backend.api.modules.version_control.application.clean_initialization import create_initial_workspace
 from backend.database.model import (
     ActorModel,

@@ -6,6 +6,7 @@ from backend.api.modules.optimistic_lock.node_snapshot_builders import (
     build_node_snapshot,
 )
 from backend.api.modules.optimistic_lock.snapshot_service import (
+    KIND_TO_MODEL,
     NodeSnapshotService,
     snapshot_service,
 )
@@ -14,6 +15,7 @@ from backend.api.modules.optimistic_lock.superseder import (
 )
 
 __all__ = [
+    "KIND_TO_MODEL",
     "NodeSnapshotService",
     "build_node_snapshot",
     "snapshot_service",

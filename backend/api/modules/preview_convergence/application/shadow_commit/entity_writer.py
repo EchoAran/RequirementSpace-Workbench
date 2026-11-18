@@ -3,6 +3,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.application.operations import mark_model_change
 from backend.database.model import (
     ActorModel,
     BusinessObjectAttributeModel,
@@ -477,3 +478,8 @@ async def _write_patch_entities(
         session,
     )
     await _insert_flow_step_associations(patch, id_maps, session)
+    mark_model_change(
+        session,
+        workspace_id=workspace_id,
+        project_id=project_id,
+    )

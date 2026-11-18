@@ -7,7 +7,7 @@ bounded, read-only path projections.
 
 from __future__ import annotations
 
-from fastapi import HTTPException
+from backend.application.errors import ApplicationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -52,7 +52,7 @@ class PathProjectionService:
             PathProjectionResponse containing list of projected paths.
 
         Raises:
-            HTTPException: 404 if flow is not found.
+            ApplicationError: 404 if flow is not found.
         """
         # Ensure flow exists in project and workspace
         flow_stmt = select(FlowModel).where(
@@ -63,7 +63,7 @@ class PathProjectionService:
         flow_res = await session.execute(flow_stmt)
         flow = flow_res.scalar_one_or_none()
         if not flow:
-            raise HTTPException(status_code=404, detail="Flow not found")
+            raise ApplicationError("flow_not_found", 404, detail="Flow not found")
 
         # Load steps
         steps_stmt = (

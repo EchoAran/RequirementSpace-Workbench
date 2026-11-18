@@ -4,6 +4,7 @@ import sqlalchemy as sa
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.application.errors import ApplicationError
 from backend.api.modules.decision_workflow.ports.ports import (
     BaseGenerationChoiceAdapter,
     CandidateContext,
@@ -72,6 +73,8 @@ class FlowGenerationChoiceAdapter(BaseGenerationChoiceAdapter):
                 session=context.session,
                 workspace_id=context.workspace_id,
             )
+        except ApplicationError:
+            raise
         except Exception as error:
             emit_how_lifecycle_event(
                 FLOW_GENERATION_FAILED,

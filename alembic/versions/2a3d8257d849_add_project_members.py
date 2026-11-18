@@ -42,7 +42,13 @@ def upgrade() -> None:
 
     # Data migration: bootstrap existing project owners to project_members table
     bind = op.get_bind()
-    res = bind.execute(sa.text("SELECT id, owner_user_id, created_at FROM projects"))
+    # 历史项目可能先于账号体系存在，owner_user_id 为空或指向不存在用户时无法建立成员关系。
+    res = bind.execute(
+        sa.text(
+            "SELECT p.id, p.owner_user_id, p.created_at "
+            "FROM projects p JOIN users u ON u.id = p.owner_user_id"
+        )
+    )
     projects_data = res.fetchall()
     
     for row in projects_data:

@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.api.modules.diagnosis_quality.perception.application.invalidation import (
     mark_perception_jobs_stale,
 )
-from backend.core.engines.patch_engine import GraphPatchEngine
+from backend.application.graph_patch import get_graph_patch_applier
 from backend.core.issue_resolution.fingerprint import (
     compute_context_hash,
     load_target_entity_snapshot,
@@ -46,7 +46,7 @@ class IssueRepairDraftService:
 
     def __init__(self):
         self.validator = RepairValidator()
-        self.patch_engine = GraphPatchEngine()
+        self.patch_engine = None
 
     async def create_draft(
         self,
@@ -164,7 +164,8 @@ class IssueRepairDraftService:
             return invalid_response
 
         if draft.patch:
-            await self.patch_engine.apply_patch(project_id, draft.patch, session, workspace_id=workspace_id)
+            applier = self.patch_engine or get_graph_patch_applier()
+            await applier.apply_patch(project_id, draft.patch, session, workspace_id=workspace_id)
         draft.status = "applied"
         await session.flush()
 

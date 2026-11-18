@@ -2,13 +2,16 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from fastapi import HTTPException
 
 from backend.api.modules.collaboration.application import task_service
 from backend.api.modules.collaboration.application.task_decision import (
     flow_refinement_choice,
 )
 from backend.api.modules.collaboration.application.task_service import TaskService
+from backend.api.modules.decision_workflow.choice_group.application.contracts import (
+    AcceptChoiceCommand,
+)
+from backend.application.errors import ApplicationError
 from backend.database.model import ConfirmationStatus, NotificationModel
 
 
@@ -53,7 +56,7 @@ async def test_decide_task_keeps_guard_error_precedence():
     service = TaskService()
     session = _FakeSession()
 
-    with pytest.raises(HTTPException) as missing_error:
+    with pytest.raises(ApplicationError) as missing_error:
         await service.decide_task(session, 7, 41, 11, False, "approve")
     assert (missing_error.value.status_code, missing_error.value.detail) == (
         404,
@@ -61,7 +64,7 @@ async def test_decide_task_keeps_guard_error_precedence():
     )
 
     session.task = _make_task(project_id=8)
-    with pytest.raises(HTTPException) as wrong_project_error:
+    with pytest.raises(ApplicationError) as wrong_project_error:
         await service.decide_task(session, 7, 41, 11, False, "approve")
     assert (
         wrong_project_error.value.status_code,
@@ -69,7 +72,7 @@ async def test_decide_task_keeps_guard_error_precedence():
     ) == (404, "Task not found in this project.")
 
     session.task = _make_task(status="done")
-    with pytest.raises(HTTPException) as closed_error:
+    with pytest.raises(ApplicationError) as closed_error:
         await service.decide_task(session, 7, 41, 11, False, "approve")
     assert (closed_error.value.status_code, closed_error.value.detail) == (
         400,
@@ -77,7 +80,7 @@ async def test_decide_task_keeps_guard_error_precedence():
     )
 
     session.task = _make_task(assigned_to_user_id=99)
-    with pytest.raises(HTTPException) as permission_error:
+    with pytest.raises(ApplicationError) as permission_error:
         await service.decide_task(session, 7, 41, 11, False, "approve")
     assert (
         permission_error.value.status_code,
@@ -129,7 +132,7 @@ async def test_batch_hash_mismatch_commits_superseded_state_before_409():
         ),
         patch.object(task_service.audit_service, "record", audit),
     ):
-        with pytest.raises(HTTPException) as error:
+        with pytest.raises(ApplicationError) as error:
             await TaskService().decide_task(
                 session,
                 7,
@@ -186,7 +189,7 @@ async def test_invalid_batch_decision_keeps_current_partial_mutation():
         "get_snapshot_and_hash",
         AsyncMock(return_value={"hash": "stable-hash", "node": node}),
     ):
-        with pytest.raises(HTTPException) as error:
+        with pytest.raises(ApplicationError) as error:
             await TaskService().decide_task(
                 session,
                 7,
@@ -324,11 +327,13 @@ async def test_flow_refinement_choice_approval_uses_server_snapshot_version():
 
     assert result.status == "done"
     choice_service.accept_choice.assert_awaited_once_with(
-        7,
-        17,
+        AcceptChoiceCommand(
+            project_id=7,
+            choice_id=17,
+            workspace_id=23,
+            expected_workspace_version="workspace-hash",
+        ),
         session,
-        workspace_id=23,
-        expected_workspace_version="workspace-hash",
     )
 
 
@@ -354,7 +359,7 @@ async def test_flow_refinement_choice_hash_change_supersedes_task():
         ),
         patch.object(task_service.audit_service, "record", AsyncMock()),
     ):
-        with pytest.raises(HTTPException) as error:
+        with pytest.raises(ApplicationError) as error:
             await TaskService().decide_task(
                 session,
                 7,
@@ -405,7 +410,7 @@ async def test_flow_refinement_choice_context_stale_supersedes_task():
         ),
         patch.object(task_service.audit_service, "record", AsyncMock()),
     ):
-        with pytest.raises(HTTPException) as error:
+        with pytest.raises(ApplicationError) as error:
             await TaskService().decide_task(
                 session,
                 7,

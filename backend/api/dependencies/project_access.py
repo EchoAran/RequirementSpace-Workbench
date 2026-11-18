@@ -5,8 +5,13 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.dependencies.auth import get_current_user
-from backend.core.logging import get_logger, log_event
-from backend.core.logging.events import AUTH_PERMISSION_DENIED
+from backend.application.access import (
+    ensure_project_role,
+    require_project_member as resolve_project_member,
+)
+from backend.application.context import ProjectAccess
+from backend.application.errors import ApplicationError
+from backend.core.logging import get_logger
 from backend.database.database import get_session
 from backend.database.model import (
     ProjectMemberModel,
@@ -16,6 +21,11 @@ from backend.database.model import (
 )
 
 logger = get_logger(__name__)
+
+
+def _http_error(error: ApplicationError) -> HTTPException:
+    return HTTPException(status_code=error.status_code, detail=error.detail)
+
 
 async def require_project_member(
     project_id: str,
@@ -36,65 +46,27 @@ async def require_project_member(
                 raise HTTPException(status_code=404, detail="project_not_found")
             return cached[0]
 
-    # Query project and project member status
-    query = (
-        select(ProjectModel, ProjectMemberModel)
-        .outerjoin(
-            ProjectMemberModel,
-            (ProjectMemberModel.project_id == ProjectModel.id)
-            & (ProjectMemberModel.user_id == user.id),
-        )
-        .where(ProjectModel.public_id == project_id)
-    )
-    res = await session.execute(query)
-    row = res.first()
-    if not row:
-        if request is not None:
+    try:
+        access = await resolve_project_member(session, project_id, user.id)
+    except ApplicationError as error:
+        if request is not None and error.status_code == 404:
             setattr(request.state, f"project_member:{project_id}:{user.id}", False)
-        raise HTTPException(status_code=404, detail="project_not_found")
-
-    project, member = row
-
-    # User must be an active member
-    if not member or member.status != ProjectMemberStatus.ACTIVE.value:
-        if request is not None:
-            setattr(request.state, f"project_member:{project_id}:{user.id}", False)
-        raise HTTPException(status_code=404, detail="project_not_found")
+        raise _http_error(error) from error
 
     if request is not None:
-        setattr(request.state, f"project_member:{project_id}:{user.id}", (project, member))
+        setattr(
+            request.state,
+            f"project_member:{project_id}:{user.id}",
+            (access.project, access.member),
+        )
 
-    return project
+    return access.project
 
 
 def require_project_role(allowed_roles: list[str] | str):
-    """Factory dependency checking if the user is an active project member with sufficient role.
-
-    Hierarchical role checking is enforced:
-    - "owner" -> only Owner can access.
-    - "admin" -> Owner and Admin can access.
-    - "editor" -> Owner, Admin, and Editor can access.
-    - "reviewer" -> Owner, Admin, Editor, and Reviewer can access.
-    - "viewer" -> Anyone in the project (Owner, Admin, Editor, Reviewer, Viewer).
-    """
+    """Factory dependency checking if the user is an active project member with sufficient role."""
     if isinstance(allowed_roles, str):
         allowed_roles = [allowed_roles]
-
-    # Map roles hierarchically
-    role_hierarchy = {
-        "owner": {"owner"},
-        "admin": {"owner", "admin"},
-        "editor": {"owner", "admin", "editor"},
-        "reviewer": {"owner", "admin", "editor", "reviewer"},
-        "viewer": {"owner", "admin", "editor", "reviewer", "viewer"},
-    }
-
-    resolved_allowed = set()
-    for role in allowed_roles:
-        if role in role_hierarchy:
-            resolved_allowed.update(role_hierarchy[role])
-        else:
-            resolved_allowed.add(role)
 
     async def dependency(
         project_id: str,
@@ -126,19 +98,17 @@ def require_project_role(allowed_roles: list[str] | str):
             raise HTTPException(status_code=404, detail="project_not_found")
 
         # 3. Check role (returns 403 if role insufficient)
-        if member.role not in resolved_allowed:
-            log_event(
-                logger,
-                logging.WARNING,
-                "auth",
-                AUTH_PERMISSION_DENIED,
-                "Auth permission denied",
-                user_id=user.id,
-                project_id=project.id,
-                required_role=",".join(allowed_roles),
-                actual_role=member.role,
+        try:
+            ensure_project_role(
+                ProjectAccess(
+                    project=project,
+                    member=member,
+                    member_role=member.role,
+                ),
+                allowed_roles,
             )
-            raise HTTPException(status_code=403, detail="insufficient_project_role")
+        except ApplicationError as error:
+            raise _http_error(error) from error
 
         return project
 

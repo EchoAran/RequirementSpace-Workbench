@@ -64,7 +64,7 @@ async def generate_prototype_preview(
                 status_code=400,
                 detail=str(error),
             )
-        from backend.api.modules.version_control.public import map_branch_error
+        from backend.api.dependencies.version_control import map_branch_error
         raise map_branch_error(error)
 
 
@@ -105,5 +105,5 @@ async def get_latest_prototype_preview(
                 status_code=404,
                 detail="project_not_found",
             )
-        from backend.api.modules.version_control.public import map_branch_error
+        from backend.api.dependencies.version_control import map_branch_error
         raise map_branch_error(error)

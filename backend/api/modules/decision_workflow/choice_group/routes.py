@@ -1,50 +1,56 @@
-import logging
-
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.dependencies.auth import get_current_user
 from backend.api.dependencies.llm import llm_context_manager
-from backend.api.dependencies.ownership import require_owned_project
-from backend.api.dependencies.project_access import require_project_member
+from backend.api.dependencies.project_access import (
+    require_project_editor,
+    require_project_member,
+)
+from backend.api.dependencies.version_control import reject_commit_write
 from backend.api.modules.decision_workflow.candidate_generation.application.generation_choice_service import (
     GenerationChoiceService,
 )
 from backend.api.modules.decision_workflow.choice_group.application.choice_service import ChoiceService
+from backend.api.modules.decision_workflow.choice_group.application.commands import ChoiceCommands
+from backend.api.modules.decision_workflow.choice_group.application.contracts import (
+    AcceptChoiceRequest,
+    DiscardChoiceGroupRequest,
+    RejectChoiceRequest,
+)
 from backend.api.modules.decision_workflow.choice_group.schemas import (
     ChoiceActionResponse,
     ChoiceGroupResponse,
     GenerationAcceptRequest,
     GenerationChoiceGroupCreateRequest,
 )
-from backend.api.modules.version_control.dependencies import reject_commit_write
-from backend.core.logging import get_logger, log_event
-from backend.core.logging.events import CHOICE_GROUP_RESOLVED
+from backend.application.access import resolve_branch_access
+from backend.application.context import Principal
+from backend.application.errors import ApplicationError
+from backend.application.executor import ApplicationExecutor
 from backend.database.database import get_session
 from backend.database.model import ChoiceGroupModel, ChoiceModel, UserModel
 
 router = APIRouter(
     tags=["choices"],
 )
-logger = get_logger(__name__)
 
 choice_service = ChoiceService()
+choice_commands = ChoiceCommands(choice_service)
 generation_choice_service = GenerationChoiceService()
 
 
 async def _resolve_choice_workspace(session, project_id, branch, user_id, require_write=False):
-    from backend.api.modules.version_control.public import map_branch_error, resolve_branch_context
-
-    try:
-        _, workspace, permissions = await session.run_sync(
-            lambda db: resolve_branch_context(db, project_id, branch, user_id)
-        )
-    except (ValueError, PermissionError) as error:
-        raise map_branch_error(error)
-    if require_write and not permissions.get("can_write", False):
-        raise HTTPException(status_code=403, detail="Branch is read-only or protected for current user")
-    return workspace.id
+    access = await resolve_branch_access(
+        session,
+        project_id,
+        branch,
+        user_id,
+        require_write=require_write,
+        read_only_detail="Branch is read-only or protected for current user",
+    )
+    return access.workspace.id
 
 
 @router.get(
@@ -71,6 +77,8 @@ async def list_choice_groups(
         )
     except HTTPException:
         raise
+    except ApplicationError:
+        raise
     except Exception as error:
         raise HTTPException(
             status_code=500,
@@ -95,54 +103,28 @@ async def accept_choice(
     对 draft_payload 型 choice，默认检查上下文是否过期。
     设置 force=true 可跳过 stale 检查。"""
     body = body or GenerationAcceptRequest()
-    owned_project = await require_owned_project(project_id, user, session)
-
-    ws_id = await _resolve_choice_workspace(session, owned_project.id, branch, user.id, require_write=True)
-
-    # Verify the choice exists and belongs to this project
-    query = select(ChoiceModel).join(ChoiceGroupModel).where(
-        ChoiceModel.id == choice_id,
-        ChoiceGroupModel.project_id == owned_project.id,
-        ChoiceGroupModel.workspace_id == ws_id,
+    owned_project = await require_project_member(project_id, user, session)
+    principal = Principal(user_id=user.id)
+    request = AcceptChoiceRequest(
+        project_public_id=project_id,
+        branch_ref=branch,
+        choice_id=choice_id,
+        force=body.force,
+        expected_workspace_version=body.expected_workspace_version,
     )
-    res = await session.execute(query)
-    choice = res.scalar_one_or_none()
-    if not choice:
-        raise HTTPException(status_code=404, detail="choice_not_found")
 
     try:
+        await choice_commands.resolve_accept_target(session, principal, request)
         async with llm_context_manager(user, session, project_id=owned_project.id):
-            result = await choice_service.accept_choice(
-                project_id=owned_project.id,
-                choice_id=choice_id,
-                session=session,
-                force=body.force,
-                workspace_id=ws_id,
-                expected_workspace_version=body.expected_workspace_version,
+            result = await ApplicationExecutor(session).execute(
+                lambda: choice_commands.accept_choice(session, principal, request)
             )
-            log_event(
-                logger,
-                logging.INFO,
-                "domain",
-                CHOICE_GROUP_RESOLVED,
-                "Choice group resolved",
-                project_id=owned_project.id,
-                choice_group_id=choice.choice_group_id,
-                status="resolved",
-            )
-            return result
-    except ValueError as error:
-        err_msg = str(error)
-        status_code = 400
-        if err_msg in ["choice_not_found", "choice_group_not_found"]:
-            status_code = 404
-        elif err_msg == "choice_group_already_resolved":
-            status_code = 409
-        raise HTTPException(
-            status_code=status_code,
-            detail=err_msg,
-        )
+        return ChoiceActionResponse.model_validate(result)
+    except ApplicationError:
+        raise
     except HTTPException:
+        raise
+    except ApplicationError:
         raise
     except Exception as error:
         raise HTTPException(
@@ -161,34 +143,24 @@ async def reject_choice(
     session: AsyncSession = Depends(get_session),
     commit_guard: None = Depends(reject_commit_write),
 ):
-    owned_project = await require_owned_project(project_id, user, session)
-    ws_id = await _resolve_choice_workspace(session, owned_project.id, branch, user.id, require_write=True)
-
-    # Verify the choice exists and belongs to this project
-    query = select(ChoiceModel).join(ChoiceGroupModel).where(
-        ChoiceModel.id == choice_id,
-        ChoiceGroupModel.project_id == owned_project.id,
-        ChoiceGroupModel.workspace_id == ws_id,
-    )
-    res = await session.execute(query)
-    choice = res.scalar_one_or_none()
-    if not choice:
-        raise HTTPException(status_code=404, detail="choice_not_found")
-
     try:
-        return await choice_service.reject_choice(
-            project_id=owned_project.id,
-            choice_id=choice_id,
-            session=session,
+        result = await ApplicationExecutor(session).execute(
+            lambda: choice_commands.reject_choice(
+                session,
+                Principal(user_id=user.id),
+                RejectChoiceRequest(
+                    project_public_id=project_id,
+                    branch_ref=branch,
+                    choice_id=choice_id,
+                ),
+            )
         )
-    except ValueError as error:
-        err_msg = str(error)
-        status_code = 404 if err_msg in ["choice_not_found", "choice_group_not_found"] else 400
-        raise HTTPException(
-            status_code=status_code,
-            detail=err_msg,
-        )
+        return ChoiceActionResponse.model_validate(result)
+    except ApplicationError:
+        raise
     except HTTPException:
+        raise
+    except ApplicationError:
         raise
     except Exception as error:
         raise HTTPException(
@@ -210,38 +182,24 @@ async def discard_choice_group(
     commit_guard: None = Depends(reject_commit_write),
 ):
     """丢弃整个 choice group。所有候选标记为 discarded，不写入真实模型。"""
-    owned_project = await require_owned_project(project_id, user, session)
-    ws_id = await _resolve_choice_workspace(session, owned_project.id, branch, user.id, require_write=True)
-
-    # Verify the choice group exists and belongs to this project
-    query = select(ChoiceGroupModel).where(
-        ChoiceGroupModel.id == group_id,
-        ChoiceGroupModel.project_id == owned_project.id,
-        ChoiceGroupModel.workspace_id == ws_id,
-    )
-    res = await session.execute(query)
-    group = res.scalar_one_or_none()
-    if not group:
-        raise HTTPException(status_code=404, detail="choice_group_not_found")
-
     try:
-        return await choice_service.discard_choice_group(
-            project_id=owned_project.id,
-            group_id=group_id,
-            session=session,
+        result = await ApplicationExecutor(session).execute(
+            lambda: choice_commands.discard_choice_group(
+                session,
+                Principal(user_id=user.id),
+                DiscardChoiceGroupRequest(
+                    project_public_id=project_id,
+                    branch_ref=branch,
+                    group_id=group_id,
+                ),
+            )
         )
-    except ValueError as error:
-        err_msg = str(error)
-        status_code = 400
-        if err_msg == "choice_group_not_found":
-            status_code = 404
-        elif err_msg == "resolved_group_cannot_be_discarded":
-            status_code = 409
-        raise HTTPException(
-            status_code=status_code,
-            detail=err_msg,
-        )
+        return ChoiceGroupResponse.model_validate(result)
+    except ApplicationError:
+        raise
     except HTTPException:
+        raise
+    except ApplicationError:
         raise
     except Exception as error:
         raise HTTPException(
@@ -270,7 +228,7 @@ async def create_generation_choice_group(
     后端按 candidate_count 并发生成多个候选，保存为 choice group。
     用户稍后可调用 accept、reject、discard 处理。
     """
-    owned_project = await require_owned_project(body.project_id, user, session)
+    owned_project = await require_project_editor(body.project_id, user, session)
     ws_id = await _resolve_choice_workspace(session, owned_project.id, branch, user.id, require_write=True)
 
     async with llm_context_manager(user, session, project_id=owned_project.id):
@@ -296,6 +254,8 @@ async def create_generation_choice_group(
             raise HTTPException(status_code=500, detail=str(error))
         except HTTPException:
             raise
+        except ApplicationError:
+            raise
         except Exception as error:
             raise HTTPException(
                 status_code=500,
@@ -317,7 +277,7 @@ async def regenerate_choice_group(
     commit_guard: None = Depends(reject_commit_write),
 ):
     """重新生成整个 choice group。旧 group 标记为 discarded，新建一个。"""
-    owned_project = await require_owned_project(project_id, user, session)
+    owned_project = await require_project_editor(project_id, user, session)
     ws_id = await _resolve_choice_workspace(session, owned_project.id, branch, user.id, require_write=True)
 
     # Verify the choice group exists and belongs to this project
@@ -349,6 +309,8 @@ async def regenerate_choice_group(
             raise HTTPException(status_code=status_code, detail=err_msg)
         except HTTPException:
             raise
+        except ApplicationError:
+            raise
         except Exception as error:
             raise HTTPException(
                 status_code=500,
@@ -370,7 +332,7 @@ async def regenerate_choice(
     commit_guard: None = Depends(reject_commit_write),
 ):
     """重新生成单个 choice，替代原候选。"""
-    owned_project = await require_owned_project(project_id, user, session)
+    owned_project = await require_project_editor(project_id, user, session)
     ws_id = await _resolve_choice_workspace(session, owned_project.id, branch, user.id, require_write=True)
 
     # Verify the choice exists and belongs to this project
@@ -401,6 +363,8 @@ async def regenerate_choice(
                 status_code = 409
             raise HTTPException(status_code=status_code, detail=err_msg)
         except HTTPException:
+            raise
+        except ApplicationError:
             raise
         except Exception as error:
             raise HTTPException(

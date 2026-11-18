@@ -5,7 +5,6 @@ and default transition uniqueness.
 """
 
 import pytest
-from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -17,6 +16,7 @@ from backend.api.modules.requirements_core.flow.schemas import (
     FlowTransitionCreateRequest,
     FlowTransitionUpdateRequest,
 )
+from backend.application.errors import ApplicationError
 from backend.database.database import Base
 from backend.database.model import (
     BranchWorkspaceModel,
@@ -157,7 +157,7 @@ async def test_transition_crud_with_workspace_id(async_session: AsyncSession):
     )
     assert retrieved.id == created.id
 
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApplicationError) as exc_info:
         await service.get_transition(
             project_id=project.id,
             flow_id=flow.id,
@@ -165,7 +165,9 @@ async def test_transition_crud_with_workspace_id(async_session: AsyncSession):
             session=async_session,
             workspace_id=9999,
         )
+    assert exc_info.value.code == "flow_transition_not_found"
     assert exc_info.value.status_code == 404
+    assert exc_info.value.detail == "Flow transition not found"
 
     updated = await service.update_transition(
         project_id=project.id,
@@ -181,7 +183,7 @@ async def test_transition_crud_with_workspace_id(async_session: AsyncSession):
     assert updated.label == "Updated Label"
     assert updated.condition_text == "total > 100"
 
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApplicationError) as exc_info:
         await service.update_transition(
             project_id=project.id,
             flow_id=flow.id,
@@ -190,9 +192,11 @@ async def test_transition_crud_with_workspace_id(async_session: AsyncSession):
             session=async_session,
             workspace_id=9999,
         )
+    assert exc_info.value.code == "flow_transition_not_found"
     assert exc_info.value.status_code == 404
+    assert exc_info.value.detail == "Flow transition not found"
 
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApplicationError) as exc_info:
         await service.delete_transition(
             project_id=project.id,
             flow_id=flow.id,
@@ -200,7 +204,9 @@ async def test_transition_crud_with_workspace_id(async_session: AsyncSession):
             session=async_session,
             workspace_id=9999,
         )
+    assert exc_info.value.code == "flow_transition_not_found"
     assert exc_info.value.status_code == 404
+    assert exc_info.value.detail == "Flow transition not found"
 
     await service.delete_transition(
         project_id=project.id,
@@ -258,7 +264,7 @@ async def test_cross_boundary_step_rejection(async_session: AsyncSession):
 
     service = FlowTransitionService()
 
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApplicationError) as exc_info:
         await service.create_transition(
             project_id=project.id,
             flow_id=flow.id,
@@ -269,6 +275,7 @@ async def test_cross_boundary_step_rejection(async_session: AsyncSession):
             session=async_session,
             workspace_id=workspace.id,
         )
+    assert exc_info.value.code == "flow_step_not_found"
     assert exc_info.value.status_code == 404
 
 
@@ -290,7 +297,7 @@ async def test_cross_boundary_rule_rejection(async_session: AsyncSession):
 
     service = FlowTransitionService()
 
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApplicationError) as exc_info:
         await service.create_transition(
             project_id=project.id,
             flow_id=flow.id,
@@ -302,6 +309,7 @@ async def test_cross_boundary_rule_rejection(async_session: AsyncSession):
             session=async_session,
             workspace_id=workspace.id,
         )
+    assert exc_info.value.code == "flow_rule_not_found"
     assert exc_info.value.status_code == 400
 
 

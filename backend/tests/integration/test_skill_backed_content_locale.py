@@ -1,5 +1,5 @@
 from datetime import datetime
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -7,6 +7,7 @@ from backend.api.modules.project_lifecycle.schemas.project import (
     BusinessObjectDetail,
     ProjectDetailResponse,
 )
+from backend.api.modules.requirements_core.public import ScopeGenerationInput
 from backend.core.llm_context import LLMRequestContext, current_llm_context
 from backend.integration.skill_backed_services.kano_scope_adapter import KanoScopeAdapter
 from backend.integration.skill_backed_services.scope_generation_service import (
@@ -54,14 +55,19 @@ async def test_scope_generation_preserves_content_locale_in_skill_thread(locale,
     service._adapter = MagicMock()
     service._adapter.build_kano_feature_tree.return_value = {"features": []}
     service._adapter.to_current_scopes.return_value = []
-    service._load_project_context = AsyncMock(return_value=("Requirements", [], []))
     service._normalize_generated_scopes = MagicMock(return_value=[])
     service._build_response_payload = MagicMock(return_value={})
+    generation_input = ScopeGenerationInput(
+        project_id=1,
+        user_requirements="Requirements",
+        feature_nodes=[],
+        leaf_feature_nodes=[],
+    )
 
     token = current_llm_context.set(_context(locale))
     try:
         with patch.object(LLMHandler, "_call_api", capture_call):
-            await service._generate_preview(project_id=1, user_feedback=None, session=MagicMock(), workspace_id=2)
+            await service._generate_preview(generation_input, None)
     finally:
         current_llm_context.reset(token)
 

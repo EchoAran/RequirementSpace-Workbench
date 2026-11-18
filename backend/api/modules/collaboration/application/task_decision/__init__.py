@@ -1,4 +1,4 @@
-from backend.api.modules.optimistic_lock.superseder import (
+from backend.api.modules.optimistic_lock.public import (
     supersede_tasks_for_node_update,
 )
 

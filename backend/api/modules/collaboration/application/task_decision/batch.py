@@ -1,5 +1,4 @@
-from fastapi import HTTPException
-
+from backend.application.errors import ApplicationError
 from backend.database.model import ConfirmationStatus
 
 from .common import (
@@ -68,9 +67,11 @@ async def _supersede_changed_batch(
         task_id=task.id,
         payload={"mismatches": mismatches},
     )
+    # 任务失效必须在对客户端报冲突前持久化，属于该命令的显式分阶段提交。
     await session.commit()
-    raise HTTPException(
-        status_code=409,
+    raise ApplicationError(
+        "task_content_changed",
+        409,
         detail={
             "message": "task_content_changed",
             "mismatches": mismatches,
@@ -184,8 +185,9 @@ async def decide_batch_task(
         task.status = "rejected"
         action_type = "task_rejected"
     else:
-        raise HTTPException(
-            status_code=400,
+        raise ApplicationError(
+            "invalid_task_decision",
+            400,
             detail="Invalid decision. Must be approve or reject.",
         )
 

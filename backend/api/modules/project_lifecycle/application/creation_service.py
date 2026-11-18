@@ -202,7 +202,7 @@ class ProjectCreationService:
         knowledge_context = None
         from backend.core.config import KNOWLEDGE_BASE_ENABLED
         if knowledge_workspace_id and KNOWLEDGE_BASE_ENABLED:
-            from fastapi import HTTPException
+            from backend.application.errors import ApplicationError
             from sqlalchemy import select
 
             from backend.database.model import KnowledgeWorkspaceModel
@@ -212,11 +212,11 @@ class ProjectCreationService:
             )
             ws = ws_res.scalar_one_or_none()
             if not ws:
-                raise HTTPException(status_code=404, detail="workspace_not_found")
+                raise ApplicationError("workspace_not_found", 404)
             if ws.owner_user_id != owner_user_id:
-                raise HTTPException(status_code=403, detail="forbidden")
+                raise ApplicationError("forbidden", 403)
             if ws.status != "active":
-                raise HTTPException(status_code=400, detail="workspace_inactive")
+                raise ApplicationError("workspace_inactive", 400)
 
             # Construct combined query for context retrieval
             query_parts = [user_requirements]

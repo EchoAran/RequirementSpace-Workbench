@@ -41,9 +41,11 @@ def initialization_write(
 
 
 def create_branch_with_initialization(*args, **kwargs):
-    """测试直接创建分支时显式声明一次初始化上下文（生命周期限定于本次调用）。
+    """业务单元/夹具用的种子辅助：显式声明一次初始化上下文后调用分支创建。
 
-    等价于 HTTP 入口由共同协议登记 ``branch.create`` 的行为，不依赖服务内部兜底。
+    边界说明：本辅助在调用返回时退出上下文，**不覆盖调用方随后的 commit/finalize**，
+    因此只用于准备测试数据，不承担共同协议（提交、事件、回执、回滚）的验证职责；
+    协议级验证必须使用真实 ``ProtocolAsyncSession`` 在同一外层作用域内完成提交。
     """
     from backend.api.modules.version_control.application.branch_service import create_branch
 

@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping
+import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -130,15 +131,17 @@ def _target(
     )
 
 
-def _branch_ref(inputs: Mapping[str, Any]) -> str | None:
-    """按既有优先级解析唯一真实目标：正文 branch_ref 优先，其次 query 的 branch/branch_ref。
+def _branch_ref(inputs: Mapping[str, Any], *, body_supported: bool = False) -> str | None:
+    """按动作声明的输入来源解析真实目标。
 
-    授权、版本依据、资源范围、摘要与执行必须复用这一个结果，不再各自解析。
+    只有明确把 ``branch_ref`` 纳入命令合同的动作用正文取值；被 DTO 忽略的额外字段
+    不得改变授权、版本目标或资源定位。其余动作只认 query 的 ``branch``/``branch_ref``。
     """
     value = None
-    body = inputs.get("body")
-    if isinstance(body, Mapping):
-        value = body.get("branch_ref")
+    if body_supported:
+        body = inputs.get("body")
+        if isinstance(body, Mapping):
+            value = body.get("branch_ref")
     if value is None:
         query = inputs.get("query") or {}
         value = query.get("branch") or query.get("branch_ref")
@@ -168,6 +171,7 @@ async def _resolve_branch_action(
     resources: Mapping[str, Any] | None,
     roles: list[str],
     require_write: bool,
+    body_branch_ref: bool = False,
 ) -> ActionTarget:
     project_public_id = _project_ref(inputs)
     await load_principal(session, actor_user_id)
@@ -175,7 +179,7 @@ async def _resolve_branch_action(
     branch = await resolve_branch_access(
         session,
         access.project.id,
-        _branch_ref(inputs),
+        _branch_ref(inputs, body_supported=body_branch_ref),
         actor_user_id,
         require_write=require_write,
         read_only_detail=READ_ONLY_DETAIL,
@@ -348,26 +352,47 @@ async def _resolve_branch_create(session, actor_user_id, inputs) -> ActionTarget
     )
 
 
-async def _resolve_named_branch(session, actor_user_id, inputs) -> ActionTarget:
-    """分支改名/删除：资源身份取自请求路径（改名/删除后仍可回放原回执）。
+def _public_id(value: str) -> str | None:
+    try:
+        return str(uuid.UUID(value))
+    except (ValueError, AttributeError, TypeError):
+        return None
 
-    这类动作会改变或删除自身，因此解析阶段不要求目标分支仍存在；项目级编辑授权
-    仍在动作前校验，分支存在性、只读与保护校验由版本模块的入口继续执行。
+
+async def _resolve_named_branch(session, actor_user_id, inputs) -> ActionTarget:
+    """分支改名/删除：现存对象归一到 public_id，消失后仅接受 public_id 稳定身份。
+
+    同名新分支因此不会命中旧回执；当前分支动作权限由共同协议在回放之前复查。
     """
+    from sqlalchemy import or_, select
+
+    from backend.database.model import RequirementBranchModel
+
     project_public_id = _project_ref(inputs)
     await load_principal(session, actor_user_id)
     access = await require_project_role(
         session, project_public_id, actor_user_id, ["owner", "admin", "editor"]
     )
     branch_ref = (inputs.get("path") or {}).get("branch_ref")
-    return _target(
-        access.project,
-        payload=_payload(inputs),
-        resources={"branch_ref": "" if branch_ref is None else str(branch_ref)},
-    )
+    ref = "" if branch_ref is None else str(branch_ref)
+    branch = (
+        await session.execute(
+            select(RequirementBranchModel).where(
+                RequirementBranchModel.project_id == access.project.id,
+                or_(
+                    RequirementBranchModel.name == ref,
+                    RequirementBranchModel.public_id == ref,
+                ),
+            )
+        )
+    ).scalars().first()
+    identity = branch.public_id if branch is not None else _public_id(ref)
+    resources = {"branch": identity} if identity is not None else None
+    return _target(access.project, payload=_payload(inputs), resources=resources)
 
 
 async def _resolve_commit_revert(session, actor_user_id, inputs) -> ActionTarget:
+    # revert 的命令合同确以正文 branch_ref 优先，其次 query。
     return await _resolve_branch_action(
         session,
         actor_user_id,
@@ -376,6 +401,7 @@ async def _resolve_commit_revert(session, actor_user_id, inputs) -> ActionTarget
         resources=_resource(inputs, "commit_ref"),
         roles=["editor"],
         require_write=True,
+        body_branch_ref=True,
     )
 
 

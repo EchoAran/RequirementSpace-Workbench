@@ -433,12 +433,15 @@ def test_initialization_context_is_scoped_to_one_action():
     assert db.info.get("operation") is None
 
 
-def test_branch_target_resolution_prefers_body_then_query():
+def test_branch_target_resolution_follows_each_action_input_contract():
     from backend.application.actions import _branch_ref
 
-    assert _branch_ref({"body": {"branch_ref": "feature-a"}, "query": {"branch": "query-b"}}) == "feature-a"
+    inputs = {"body": {"branch_ref": "feature-a"}, "query": {"branch": "query-b"}}
+    # 未声明正文 branch_ref 的 CRUD：被 DTO 忽略的字段不得改变目标。
+    assert _branch_ref(inputs) == "query-b"
+    # revert 的命令合同确以正文优先。
+    assert _branch_ref(inputs, body_supported=True) == "feature-a"
     assert _branch_ref({"body": {}, "query": {"branch": "query-b"}}) == "query-b"
-    assert _branch_ref({"body": {"branch_ref": "feature-a"}, "query": {}}) == "feature-a"
     assert _branch_ref({"body": {}, "query": {}}) is None
 
 

@@ -22,6 +22,7 @@ from backend.api.modules.version_control.domain.semantic_merge import (
 from backend.api.modules.version_control.domain.serializer import (
     serialize_requirement_space,
 )
+from backend.tests.support.operations import initialization_write
 from backend.database.model import (
     BranchWorkspaceModel,
     DomainRuleModel,
@@ -170,12 +171,18 @@ def test_rule_and_transition_aggregate_survives_copy_and_restore(
     sync_db_session.add(target_workspace)
     sync_db_session.flush()
 
-    copy_workspace(sync_db_session, source_workspace, target_workspace)
-    copied_state = serialize_workspace(sync_db_session, target_workspace)
-    assert copied_state == source_state
+    with initialization_write(
+        sync_db_session,
+        operation_id="workspace.restore",
+        actor_user_id=seeded_vc_project.project.owner_user_id,
+        resource_scope=f"project={seeded_vc_project.project.public_id}",
+    ):
+        copy_workspace(sync_db_session, source_workspace, target_workspace)
+        copied_state = serialize_workspace(sync_db_session, target_workspace)
+        assert copied_state == source_state
 
-    scrub_workspace(sync_db_session, target_workspace.id)
-    restore_workspace_from_state(sync_db_session, target_workspace, source_state)
+        scrub_workspace(sync_db_session, target_workspace.id)
+        restore_workspace_from_state(sync_db_session, target_workspace, source_state)
     restored_state = serialize_workspace(sync_db_session, target_workspace)
     assert restored_state == source_state
 

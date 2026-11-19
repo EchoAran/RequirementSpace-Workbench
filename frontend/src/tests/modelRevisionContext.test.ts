@@ -48,6 +48,83 @@ describe('model revision request context', () => {
     expect(getRequestModelRevision()).toBe(1);
   });
 
+  it('binds request and response revisions to the branch in the final URL query', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(200, {}, 99));
+    vi.stubGlobal('fetch', fetchMock);
+    setRequestProject('p');
+    setRequestBranch('B');
+    setRequestModelRevision(9);
+    setRequestBranch('A');
+    setRequestModelRevision(5);
+
+    await http.patch('/projects/p/nodes?branch=B', {});
+
+    expect(sentRevision(fetchMock.mock.calls[0][1] as RequestInit)).toBe('9');
+    // B 的响应只更新 B，当前 A 仍持有自己的 5。
+    expect(getRequestModelRevision()).toBe(5);
+  });
+
+  it('lets request params override the URL query when choosing the revision', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(200, {}, 99));
+    vi.stubGlobal('fetch', fetchMock);
+    setRequestProject('p');
+    setRequestBranch('B');
+    setRequestModelRevision(9);
+    setRequestBranch('A');
+    setRequestModelRevision(5);
+
+    await http.patch('/projects/p/nodes?branch=A', {}, { params: { branch: 'B' } });
+
+    expect(sentRevision(fetchMock.mock.calls[0][1] as RequestInit)).toBe('9');
+    expect(getRequestModelRevision()).toBe(5);
+  });
+
+  it('ignores a stale response after leaving and re-entering the same branch', async () => {
+    let resolveRequest: (value: Response) => void = () => undefined;
+    const pending = new Promise<Response>(resolve => {
+      resolveRequest = resolve;
+    });
+    vi.stubGlobal('fetch', vi.fn(() => pending));
+    setRequestProject('p');
+    setRequestBranch('shared');
+    setRequestModelRevision(1);
+
+    const call = http.patch('/projects/p/nodes', {});
+
+    // 离开到 B，再重新进入 shared 并重新水合：旧请求属于上一代次。
+    setRequestBranch('other');
+    setRequestModelRevision(7);
+    setRequestBranch('shared');
+    setRequestModelRevision(1);
+
+    resolveRequest(jsonResponse(200, {}, 2));
+    await call;
+
+    expect(getRequestModelRevision()).toBe(1);
+  });
+
+  it('ignores a late response that arrives after the context was cleared', async () => {
+    let resolveRequest: (value: Response) => void = () => undefined;
+    const pending = new Promise<Response>(resolve => {
+      resolveRequest = resolve;
+    });
+    vi.stubGlobal('fetch', vi.fn(() => pending));
+    setRequestProject('p');
+    setRequestBranch('shared');
+    setRequestModelRevision(1);
+
+    const call = http.patch('/projects/p/nodes', {});
+    clearRequestModelRevisions();
+    setRequestProject('p');
+    setRequestBranch('shared');
+    setRequestModelRevision(4);
+
+    resolveRequest(jsonResponse(200, {}, 2));
+    await call;
+
+    expect(getRequestModelRevision()).toBe(4);
+  });
+
   it('uses the explicit target branch revision and does not pollute the active branch', async () => {
     const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(200, {}, 99));
     vi.stubGlobal('fetch', fetchMock);

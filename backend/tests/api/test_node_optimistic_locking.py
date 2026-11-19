@@ -1,6 +1,7 @@
 
 import pytest
 from fastapi.testclient import TestClient
+from backend.tests.support.revision_client import SyncRevisionClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
@@ -62,7 +63,7 @@ def register_user(client, email, password):
 
 @pytest.mark.asyncio
 async def test_node_optimistic_locking_workflow(test_db):
-    client = TestClient(app)
+    client = SyncRevisionClient(TestClient(app))
 
     # Register users
     owner_id, _owner_cookie = register_user(client, "owner@lock.com", "password123")

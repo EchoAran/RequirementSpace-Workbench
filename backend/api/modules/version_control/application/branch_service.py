@@ -24,6 +24,10 @@ from backend.application.operations import (
     WRITE_BASIS_INITIALIZATION,
     system_operation,
 )
+from backend.application.operations import (
+    WRITE_BASIS_INITIALIZATION,
+    system_operation,
+)
 from backend.database.model import (
     BranchWorkspaceModel,
     ProjectModel,
@@ -270,7 +274,19 @@ def create_branch(
     req: BranchCreateRequest,
     user_id: int | None = None,
 ) -> BranchDetailResponse:
-    """从指定 Commit 或源分支 Head 创建新分支，并恢复全新的 BranchWorkspace 实体数据。"""
+    """从指定 Commit 或源分支 Head 创建新分支，并恢复全新的 BranchWorkspace 实体数据。
+
+    本函数是分支创建的对外应用入口：HTTP 入口已由共同协议登记动作并传入操作上下文，
+    直接调用（脚本/测试）则由本入口显式声明初始化依据，内部恢复不再单独立上下文。
+    """
+    if db.info.get("operation") is None:
+        system_operation(
+            db,
+            operation_id="branch.create",
+            actor_user_id=user_id,
+            resource_scope=f"project={project_id};branch={req.name}",
+            write_basis=WRITE_BASIS_INITIALIZATION,
+        )
     # Branch creation requires editor access.
     if user_id is not None:
         project = db.get(ProjectModel, project_id)

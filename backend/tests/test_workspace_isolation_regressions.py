@@ -40,8 +40,12 @@ async def no_llm_configuration(*args, **kwargs):
 
 
 @pytest.fixture
-async def env(monkeypatch):
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+async def env(monkeypatch, tmp_path):
+    # 生产依赖每个请求一个会话；用临时文件库让多个独立会话看到同一份数据。
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{tmp_path / 'workspace_isolation.db'}",
+        connect_args={"timeout": 30},
+    )
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
     factory = async_sessionmaker(engine, expire_on_commit=False)
@@ -64,13 +68,18 @@ async def env(monkeypatch):
         await session.commit()
 
         async def session_dependency():
-            yield session
+            # 每请求独立会话：提交边界负责提交/回滚并关闭它自己的会话。
+            async with factory() as request_session:
+                yield request_session
 
         user_id = user.id
 
         async def current_user_dependency():
-            # 请求间复用同一会话时，上一请求的回滚会让实例过期；按主键重新加载。
-            return await session.get(UserModel, user_id)
+            # 按主键重新加载后脱离会话：请求内的回滚不会再让该实例过期。
+            loaded = await session.get(UserModel, user_id)
+            if loaded in session:
+                session.expunge(loaded)
+            return loaded
 
         overrides = dict(app.dependency_overrides)
         app.dependency_overrides[get_session] = session_dependency
@@ -92,7 +101,7 @@ async def test_explain_workspace_uses_selected_branch(env, monkeypatch, scope):
     actors = [ActorModel(project_id=env.project.id, workspace_id=env.ws[name].id,
                          name=f"ACTOR_ONLY_{name}") for name in ["work/a", "work/b"]]
     env.session.add_all(actors)
-    await env.session.flush()
+    await env.session.commit()
     llm = SimpleNamespace(call_chat=AsyncMock(return_value="mock answer"))
     service = AIExplainService()
     monkeypatch.setattr(service, "_get_llm_handler", lambda: llm)
@@ -110,20 +119,20 @@ async def test_explain_workspace_uses_selected_branch(env, monkeypatch, scope):
 async def seed_foreign_actor(env):
     private_owner = UserModel(email="private-owner@audit.test", password_hash="system_locked", role="user")
     env.session.add(private_owner)
-    await env.session.flush()
+    await env.session.commit()
     foreign = ProjectModel(owner_user_id=private_owner.id, name="Not a member", user_requirements="private")
     env.session.add(foreign)
-    await env.session.flush()
+    await env.session.commit()
     foreign_branch = RequirementBranchModel(project_id=foreign.id, name="main")
     env.session.add(foreign_branch)
-    await env.session.flush()
+    await env.session.commit()
     foreign_workspace = BranchWorkspaceModel(project_id=foreign.id, branch_id=foreign_branch.id)
     env.session.add(foreign_workspace)
-    await env.session.flush()
+    await env.session.commit()
     actor = ActorModel(project_id=foreign.id, workspace_id=foreign_workspace.id,
                        name="FOREIGN_PRIVATE_ACTOR", description="FOREIGN_PRIVATE_DESCRIPTION")
     env.session.add(actor)
-    await env.session.flush()
+    await env.session.commit()
     return foreign, actor
 
 
@@ -149,7 +158,7 @@ async def generate_actor_draft(env, monkeypatch):
     ai_session = AIAddSessionModel(project_id=env.project.id, target_type="actor", anchor_payload={},
                                    status="ready", ready_to_generate=True, summary_payload={"known_facts": []})
     env.session.add(ai_session)
-    await env.session.flush()
+    await env.session.commit()
     generator = SimpleNamespace(generate=AsyncMock(return_value={"actor": {"name": "Generated on A", "description": "audit"}}))
     service = AIAddSessionService()
     monkeypatch.setattr(service, "_get_generator", lambda *args: generator)
@@ -170,14 +179,27 @@ async def test_ai_draft_uses_workspace_requirements(env, monkeypatch):
 @pytest.mark.asyncio
 async def test_ai_draft_cannot_be_confirmed_in_another_branch(env, monkeypatch):
     draft_id, _ = await generate_actor_draft(env, monkeypatch)
-    response = await env.client.post(f"/api/ai_object_generation_drafts/{draft_id}/confirm?branch=work/b")
+    hydration = await env.client.get(
+        f"/api/projects/{env.project.public_id}/hydrate", params={"branch": "work/a"}
+    )
+    headers = {"X-Model-Revision": str(hydration.json()["modelRevision"])}
+    response = await env.client.post(
+        f"/api/ai_object_generation_drafts/{draft_id}/confirm?branch=work/b", headers=headers
+    )
     assert response.status_code == 400, response.text
     assert response.json()["detail"] == "draft_workspace_mismatch"
     assert (await env.session.execute(select(ActorModel))).scalars().all() == []
-    accepted = await env.client.post(f"/api/ai_object_generation_drafts/{draft_id}/confirm?branch=work/a")
+    accepted = await env.client.post(
+        f"/api/ai_object_generation_drafts/{draft_id}/confirm?branch=work/a", headers=headers
+    )
     assert accepted.status_code == 200, accepted.text
-    actors = (await env.session.execute(select(ActorModel))).scalars().all()
-    assert len(actors) == 1 and actors[0].workspace_id == env.ws["work/a"].id
+    # 结束读取会话已开启的事务，才能看到请求会话刚提交的数据。
+    expected_workspace_id = env.ws["work/a"].id
+    await env.session.rollback()
+    workspace_ids = (
+        await env.session.execute(select(ActorModel.workspace_id))
+    ).scalars().all()
+    assert workspace_ids == [expected_workspace_id]
 
 
 @pytest.mark.asyncio
@@ -218,7 +240,7 @@ async def test_ai_edit_rejects_foreign_project_on_creation_and_generation(env, m
                                    anchor_payload={"target_id": actor.id}, status="ready",
                                    ready_to_generate=True, summary_payload={"known_facts": []})
     env.session.add(ai_session)
-    await env.session.flush()
+    await env.session.commit()
     generator = SimpleNamespace(generate=AsyncMock())
     service = AIAddSessionService()
     monkeypatch.setattr(service, "_get_generator", lambda *args: generator)
@@ -232,7 +254,7 @@ async def test_ai_edit_rejects_foreign_project_on_creation_and_generation(env, m
 async def test_control_existing_workspace_and_main_guards_reject(env):
     feature = FeatureModel(project_id=env.project.id, workspace_id=env.ws["work/a"].id, name="A-only parent")
     env.session.add(feature)
-    await env.session.flush()
+    await env.session.commit()
     child = await env.client.post(f"/api/projects/{env.project.public_id}/features?branch=work/b",
                                   json={"name": "B child", "parent_id": feature.id})
     flow = await env.client.post(f"/api/projects/{env.project.public_id}/flows?branch=work/b",
@@ -248,7 +270,7 @@ async def test_control_existing_workspace_and_main_guards_reject(env):
 async def test_explain_answer_and_label_hide_database_ids(env, monkeypatch):
     actor = ActorModel(project_id=env.project.id, workspace_id=env.ws["work/a"].id, name="Manager")
     env.session.add(actor)
-    await env.session.flush()
+    await env.session.commit()
     handler = SimpleNamespace(call_chat=AsyncMock(return_value=f"Manager (actor:{actor.id}) handles 500 orders."))
     service = AIExplainService()
     monkeypatch.setattr(service, "_get_llm_handler", lambda: handler)
@@ -277,7 +299,7 @@ async def test_explain_answer_and_label_hide_database_ids(env, monkeypatch):
 async def test_ai_node_paths_reject_another_workspace(env, monkeypatch, kind, model, fields):
     node = model(project_id=env.project.id, workspace_id=env.ws["work/b"].id, **fields)
     env.session.add(node)
-    await env.session.flush()
+    await env.session.commit()
     llm = SimpleNamespace(call_chat=AsyncMock())
     service = AIExplainService()
     monkeypatch.setattr(service, "_get_llm_handler", lambda: llm)
@@ -298,7 +320,7 @@ async def test_ai_node_paths_reject_another_workspace(env, monkeypatch, kind, mo
 async def test_edit_generation_uses_workspace_requirements(env, monkeypatch):
     actor = ActorModel(project_id=env.project.id, workspace_id=env.ws["work/a"].id, name="Manager")
     env.session.add(actor)
-    await env.session.flush()
+    await env.session.commit()
     created = await env.client.post("/api/ai_add_sessions?branch=work/a", json={
         "project_id": env.project.public_id, "target_type": "edit_actor", "anchor": {"target_id": actor.id},
     })
@@ -307,6 +329,7 @@ async def test_edit_generation_uses_workspace_requirements(env, monkeypatch):
     ai_session.status = "ready"
     ai_session.ready_to_generate = True
     ai_session.summary_payload = {"known_facts": []}
+    await env.session.commit()
     generator = SimpleNamespace(generate=AsyncMock(return_value={
         "diff": {"name": {"old": "Manager", "new": "Administrator"}}, "rationale": "Clarified name",
     }))
@@ -326,10 +349,10 @@ async def test_rule_link_resolves_logical_uuid_in_selected_workspace(env, monkey
     rule = DomainRuleModel(project_id=env.project.id, workspace_id=env.ws["work/a"].id,
                            title="Rule", statement="Applies to selected feature")
     env.session.add_all([*features, rule])
-    await env.session.flush()
+    await env.session.commit()
     env.session.add(RuleLinkModel(project_id=env.project.id, workspace_id=env.ws["work/a"].id,
                                   rule_id=rule.id, target_kind="feature", target_logical_uuid="shared-feature"))
-    await env.session.flush()
+    await env.session.commit()
     llm = SimpleNamespace(call_chat=AsyncMock(return_value="Answer"))
     service = AIExplainService()
     monkeypatch.setattr(service, "_get_llm_handler", lambda: llm)

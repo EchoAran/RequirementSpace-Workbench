@@ -22,6 +22,17 @@ _PROJECT_PATH = re.compile(r"/api/projects/(?P<project>[^/]+)")
 _WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
+def _merged_query(url: httpx.URL, kwargs: dict, base_params) -> dict:
+    """按 httpx 的实际合并顺序解析 query：URL < client.params < 本次请求 params。"""
+    merged: dict = dict(url.params.items())
+    if base_params is not None:
+        merged.update(dict(httpx.QueryParams(base_params).items()))
+    request_params = kwargs.get("params")
+    if request_params is not None:
+        merged.update(dict(httpx.QueryParams(request_params).items()))
+    return merged
+
+
 def _target(
     url: str,
     kwargs: dict,
@@ -32,9 +43,7 @@ def _target(
     match = _PROJECT_PATH.search(parsed.path)
     if match is None:
         return None
-    params = dict(base_params.items()) if base_params is not None else {}
-    params.update(kwargs.get("params") or {})
-    branch = parsed.params.get("branch") or params.get("branch") or default_branch
+    branch = _merged_query(parsed, kwargs, base_params).get("branch") or default_branch
     return match.group("project"), str(branch) if branch else None
 
 

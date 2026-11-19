@@ -56,12 +56,23 @@ export function getRequestBranch(): string | undefined {
 // 都只影响自己的资源键，不会改写当前工作区的版本。
 const branchRevisions = new Map<string, number>();
 
+// 上下文代次：同一资源键在重新水合（或清空）后进入新代次，旧代次请求的响应
+// 不能推进新上下文的写入基准；同一代次内仍保留单调 max。
+let epochCounter = 0;
+let globalEpoch = 0;
+const keyEpoch = new Map<string, number>();
+
 function revisionKey(project?: string, branch?: string): string {
   return `${project ?? ''}::${branch ?? ''}`;
 }
 
+function epochOf(key: string): number {
+  return Math.max(keyEpoch.get(key) ?? 0, globalEpoch);
+}
+
 export function setRequestModelRevision(revision?: number) {
   const key = revisionKey(activeProject, activeBranch);
+  keyEpoch.set(key, ++epochCounter);
   if (revision === undefined) {
     branchRevisions.delete(key);
   } else {
@@ -74,6 +85,7 @@ export function getRequestModelRevision(): number | undefined {
 }
 
 export function clearRequestModelRevisions() {
+  globalEpoch = ++epochCounter;
   branchRevisions.clear();
 }
 
@@ -87,14 +99,15 @@ export function onRevisionConflict(callback: RevisionConflictCallback) {
   };
 }
 
-function applyModelRevisionHeader(response: Response, key: string) {
-  // 响应只更新自己所属的资源键；同名分支或迟到响应不会影响当前工作区。
+function applyModelRevisionHeader(response: Response, key: string, epochAtSend: number) {
+  // 响应只更新自己所属的资源键与代次；旧上下文或迟到响应不会影响当前工作区。
+  if (epochOf(key) !== epochAtSend) return;
   const raw = response.headers.get('X-Model-Revision');
   if (raw === null) return;
   const revision = Number(raw);
   if (!Number.isInteger(revision) || revision < 0) return;
   const previous = branchRevisions.get(key);
-  // 单调 max 仅适用于同一资源键。
+  // 单调 max 仅适用于同一资源键的同一代次。
   branchRevisions.set(
     key,
     previous === undefined ? revision : Math.max(previous, revision),
@@ -143,11 +156,12 @@ export async function request<T>(url: string, options: RequestOptions = {}): Pro
     'Accept': 'application/json',
   };
   const method = (restOptions.method || 'GET').toUpperCase();
-  // 版本按请求实际目标读取：URL 指向的项目 + 显式/继承的分支。
+  // 版本按最终发送目标读取：URL 指向的项目 + 最终 URL query 中的分支
+  // （params 覆盖 URL query，二者都已合并进 searchParams）。
   const projectAtSend = projectFromPath(basePath) ?? activeProject;
-  const branchAtSend =
-    mergedParams.branch !== undefined ? String(mergedParams.branch) : activeBranch;
+  const branchAtSend = searchParams.get('branch') ?? activeBranch;
   const revisionKeyAtSend = revisionKey(projectAtSend, branchAtSend);
+  const revisionEpochAtSend = epochOf(revisionKeyAtSend);
   const revisionAtSend = branchRevisions.get(revisionKeyAtSend);
   if (method !== 'GET' && method !== 'HEAD' && revisionAtSend !== undefined) {
     defaultHeaders['X-Model-Revision'] = String(revisionAtSend);
@@ -178,7 +192,7 @@ export async function request<T>(url: string, options: RequestOptions = {}): Pro
 
   try {
     const response = await fetch(fullUrl, config);
-    applyModelRevisionHeader(response, revisionKeyAtSend);
+    applyModelRevisionHeader(response, revisionKeyAtSend, revisionEpochAtSend);
 
     if (response.status === 204) return undefined as T;
 

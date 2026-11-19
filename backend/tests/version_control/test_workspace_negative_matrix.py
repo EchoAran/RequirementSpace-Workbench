@@ -10,6 +10,7 @@ Covers:
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
+from backend.tests.support.revision_client import SyncRevisionClient
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -383,7 +384,7 @@ async def test_perception_job_cross_branch_running_isolation(matrix_test_db):
     验证 Perception Job 运行状态（analysis_running）按 workspace_id 完全隔离，
     分支 A 上正在运行的 Job 不会导致分支 B 或 main 的 stage-progress 变为 analysis_running。
     """
-    client = TestClient(app)
+    client = SyncRevisionClient(TestClient(app))
     reg_payload = {"email": "matrix_user@example.com", "password": "password123"}
     res = client.post("/api/auth/register", json=reg_payload)
     user_id = int(res.json()["id"])
@@ -462,7 +463,7 @@ async def test_user_requirements_empty_string_reading_and_main_protection(matrix
     1. 直接写入受保护 main 返回 403
     2. 分支写入空字符串后，读取详情保持为空字符串 ""，不回退到项目全局值
     """
-    client = TestClient(app)
+    client = SyncRevisionClient(TestClient(app))
     reg_payload = {"email": "req_matrix_user@example.com", "password": "password123"}
     res = client.post("/api/auth/register", json=reg_payload)
     user_id = int(res.json()["id"])
@@ -513,7 +514,7 @@ async def test_invalid_branch_routes_unified_404(matrix_test_db):
     """
     验证在各个模块的 API 路由上传入非法/不存在的 branch，统一返回 404 Not Found。
     """
-    client = TestClient(app)
+    client = SyncRevisionClient(TestClient(app))
     reg_payload = {"email": "branch_404_user@example.com", "password": "password123"}
     res = client.post("/api/auth/register", json=reg_payload)
     user_id = int(res.json()["id"])
@@ -584,7 +585,7 @@ async def test_cross_branch_perception_draft_creation_rejected(matrix_test_db):
     """
     负向测试：禁止使用分支 B 的 perception_job_id 在分支 A 创建草稿或预览。
     """
-    client = TestClient(app)
+    client = SyncRevisionClient(TestClient(app))
     reg_payload = {"email": "cross_draft_user@example.com", "password": "password123"}
     res = client.post("/api/auth/register", json=reg_payload)
     user_id = int(res.json()["id"])
@@ -755,7 +756,7 @@ async def test_perception_slot_workspace_isolation(matrix_test_db):
     2. 删除分支 A 的 Slot 不影响分支 B
     3. Project Detail 接口按分支正确返回对应工作区的 Slot
     """
-    client = TestClient(app)
+    client = SyncRevisionClient(TestClient(app))
     reg_payload = {"email": "slot_iso_user@example.com", "password": "password123"}
     res = client.post("/api/auth/register", json=reg_payload)
     user_id = int(res.json()["id"])
@@ -1121,7 +1122,7 @@ async def test_next_suggestion_branch_isolation_and_guards(matrix_test_db):
     """
     验证 NextSuggestion 端点的分支隔离、未知分支 404 及受保护分支写入拦截 403。
     """
-    client = TestClient(app)
+    client = SyncRevisionClient(TestClient(app))
 
     async with matrix_test_db() as session:
         user = UserModel(email="ns_guard_user@example.com", password_hash="pw")

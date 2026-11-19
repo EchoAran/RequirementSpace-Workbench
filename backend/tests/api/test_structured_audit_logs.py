@@ -2,6 +2,7 @@ import unittest.mock
 
 import pytest
 from fastapi.testclient import TestClient
+from backend.tests.support.revision_client import SyncRevisionClient
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -52,7 +53,7 @@ def register_user(client, email, password):
 
 @pytest.mark.asyncio
 async def test_structured_audit_logs_endpoints(test_db):
-    client = TestClient(app)
+    client = SyncRevisionClient(TestClient(app))
     user_id, cookie = register_user(client, "auditor@test.com", "password123")
 
     # Create project and register owner as active member
@@ -176,7 +177,7 @@ async def test_structured_audit_logs_endpoints(test_db):
 
 @pytest.mark.asyncio
 async def test_actor_creation_audit_actor_user(test_db):
-    client = TestClient(app)
+    client = SyncRevisionClient(TestClient(app))
     user_id, cookie = register_user(client, "crud_actor@test.com", "password123")
 
     # Create project and register owner as active member

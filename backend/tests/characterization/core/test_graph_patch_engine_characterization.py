@@ -4,6 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from backend.api.modules.requirements_core.public import GraphPatchEngine
 from backend.api.modules.version_control.application.clean_initialization import create_initial_workspace
+from backend.tests.support.operations import initialization_write
 from backend.database.model import (
     ActorModel,
     Base,
@@ -190,7 +191,15 @@ async def test_apply_patch_preserves_reference_aliases_order_and_updates(db_sess
         ],
     }
 
-    await GraphPatchEngine().apply_patch(project.id, patch, db_session, workspace_id=workspace.id)
+    with initialization_write(
+        db_session,
+        operation_id="requirement.graph.patch",
+        actor_user_id=1,
+        resource_scope=f"project={project.id}",
+    ):
+        await GraphPatchEngine().apply_patch(
+            project.id, patch, db_session, workspace_id=workspace.id
+        )
     await db_session.flush()
 
     actors = (
@@ -317,12 +326,18 @@ async def test_apply_patch_preserves_recursive_feature_deletion(db_session):
     )
     await db_session.flush()
 
-    await GraphPatchEngine().apply_patch(
-        project.id,
-        {"deleteNodes": [{"kind": "feature", "featureId": root.id}]},
+    with initialization_write(
         db_session,
-        workspace_id=workspace.id,
-    )
+        operation_id="requirement.graph.patch",
+        actor_user_id=1,
+        resource_scope=f"project={project.id}",
+    ):
+        await GraphPatchEngine().apply_patch(
+            project.id,
+            {"deleteNodes": [{"kind": "feature", "featureId": root.id}]},
+            db_session,
+            workspace_id=workspace.id,
+        )
 
     remaining_names = (
         await db_session.execute(

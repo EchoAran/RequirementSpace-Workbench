@@ -10,6 +10,7 @@ import os
 
 import pytest
 from fastapi.testclient import TestClient
+from backend.tests.support.revision_client import SyncRevisionClient
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -108,7 +109,7 @@ async def _seed_writable_workspace(session, project, user_id, branch_name="featu
 
 def test_project_listing_isolation(isolation_test_db):
     """User A and User B each only see their own projects."""
-    client = TestClient(app)
+    client = SyncRevisionClient(TestClient(app))
     user_a_id, cookie_a, user_b_id, cookie_b = _register_users(client)
 
     async def seed():
@@ -146,7 +147,7 @@ def test_project_listing_isolation(isolation_test_db):
 
 def test_project_detail_isolation(isolation_test_db):
     """User B cannot access User A's project detail endpoints — all return 404."""
-    client = TestClient(app)
+    client = SyncRevisionClient(TestClient(app))
     user_a_id, cookie_a, _user_b_id, cookie_b = _register_users(client)
 
     async def seed():
@@ -180,7 +181,7 @@ def test_project_detail_isolation(isolation_test_db):
 
 def test_choice_group_isolation(isolation_test_db):
     """User B cannot operate on User A's choice groups / choices."""
-    client = TestClient(app)
+    client = SyncRevisionClient(TestClient(app))
     user_a_id, _cookie_a, _user_b_id, cookie_b = _register_users(client)
 
     async def seed():
@@ -219,7 +220,7 @@ def test_choice_group_isolation(isolation_test_db):
 
 def test_onboarding_draft_isolation(isolation_test_db):
     """User B cannot access User A's onboarding drafts."""
-    client = TestClient(app)
+    client = SyncRevisionClient(TestClient(app))
     user_a_id, cookie_a, _user_b_id, cookie_b = _register_users(client)
 
     async def seed():
@@ -273,7 +274,7 @@ def test_onboarding_draft_isolation(isolation_test_db):
 
 def test_ai_add_session_isolation(isolation_test_db):
     """User B cannot access User A's AI add sessions."""
-    client = TestClient(app)
+    client = SyncRevisionClient(TestClient(app))
     user_a_id, cookie_a, _user_b_id, cookie_b = _register_users(client)
 
     async def seed():
@@ -306,7 +307,7 @@ def test_ai_add_session_isolation(isolation_test_db):
 
 def test_unauthenticated_returns_401(isolation_test_db):
     """All resource endpoints return 401 without auth cookie."""
-    client = TestClient(app)
+    client = SyncRevisionClient(TestClient(app))
     assert client.get("/api/projects").status_code == 401
     assert client.get("/api/projects/1").status_code == 401
     assert client.get("/api/ai_add_sessions/1").status_code == 401
@@ -315,7 +316,7 @@ def test_unauthenticated_returns_401(isolation_test_db):
 
 def test_llm_test_endpoint_requires_auth(isolation_test_db):
     """/api/llm_test endpoint must return 401 when unauthenticated, 403 for regular user, and succeed for admin."""
-    client = TestClient(app)
+    client = SyncRevisionClient(TestClient(app))
     # 1. Unauthenticated returns 401
     assert client.get("/api/llm_test").status_code == 401
 
@@ -352,7 +353,7 @@ def test_llm_test_endpoint_requires_auth(isolation_test_db):
 
 def test_subresource_table_isolation(isolation_test_db):
     """User B cannot query/modify sub-resources of User A's project (all return 404)."""
-    client = TestClient(app)
+    client = SyncRevisionClient(TestClient(app))
     user_a_id, _cookie_a, _user_b_id, cookie_b = _register_users(client)
 
     async def seed():
@@ -396,7 +397,7 @@ def test_subresource_table_isolation(isolation_test_db):
 
 def test_cross_project_linking_association_blocking(isolation_test_db):
     """User B cannot create or link sub-resources under User A's project (returns 404)."""
-    client = TestClient(app)
+    client = SyncRevisionClient(TestClient(app))
     user_a_id, _cookie_a, _user_b_id, cookie_b = _register_users(client)
 
     async def seed():
@@ -426,7 +427,7 @@ def test_cross_project_linking_association_blocking(isolation_test_db):
 
 def test_generation_draft_isolation(isolation_test_db):
     """User B cannot confirm, regenerate, or discard User A's actor generation drafts."""
-    client = TestClient(app)
+    client = SyncRevisionClient(TestClient(app))
     user_a_id, _cookie_a, _user_b_id, cookie_b = _register_users(client)
 
     async def seed():
@@ -466,7 +467,7 @@ def test_generation_draft_isolation(isolation_test_db):
 
 def test_issue_repair_draft_isolation(isolation_test_db):
     """User B cannot access or manipulate User A's issue repair drafts."""
-    client = TestClient(app)
+    client = SyncRevisionClient(TestClient(app))
     user_a_id, _cookie_a, _user_b_id, cookie_b = _register_users(client)
 
     async def seed():
@@ -507,7 +508,7 @@ def test_issue_repair_draft_isolation(isolation_test_db):
 
 def test_preview_shadow_draft_isolation(isolation_test_db):
     """User B cannot generate or access preview shadow drafts of User A's project."""
-    client = TestClient(app)
+    client = SyncRevisionClient(TestClient(app))
     user_a_id, _cookie_a, _user_b_id, cookie_b = _register_users(client)
 
     async def seed():
@@ -529,7 +530,7 @@ def test_preview_shadow_draft_isolation(isolation_test_db):
 
 def test_associate_another_project_actor_to_own_feature(isolation_test_db):
     """User B cannot link an actor belonging to User A's project to User B's feature."""
-    client = TestClient(app)
+    client = SyncRevisionClient(TestClient(app))
     user_a_id, _cookie_a, user_b_id, cookie_b = _register_users(client)
 
     async def seed():
@@ -567,7 +568,7 @@ def test_associate_another_project_actor_to_own_feature(isolation_test_db):
 
 def test_scenario_referencing_another_project_entities(isolation_test_db):
     """User B cannot create a scenario referencing User A's feature or User A's actor."""
-    client = TestClient(app)
+    client = SyncRevisionClient(TestClient(app))
     user_a_id, _cookie_a, user_b_id, cookie_b = _register_users(client)
 
     async def seed():
@@ -617,7 +618,7 @@ def test_scenario_referencing_another_project_entities(isolation_test_db):
 
 def test_flow_referencing_another_project_entities(isolation_test_db):
     """User B cannot create flow or step referencing User A's feature, actor, or business object."""
-    client = TestClient(app)
+    client = SyncRevisionClient(TestClient(app))
     user_a_id, _cookie_a, user_b_id, cookie_b = _register_users(client)
 
     async def seed():
@@ -682,7 +683,7 @@ def test_flow_referencing_another_project_entities(isolation_test_db):
 
 def test_feature_parent_child_cross_project(isolation_test_db):
     """User B cannot create a feature with parent_id belonging to User A's project."""
-    client = TestClient(app)
+    client = SyncRevisionClient(TestClient(app))
     user_a_id, _cookie_a, user_b_id, cookie_b = _register_users(client)
 
     async def seed():
@@ -717,7 +718,7 @@ def test_feature_parent_child_cross_project(isolation_test_db):
 
 def test_generative_draft_owner_project_mismatch(isolation_test_db):
     """If User B's generative draft is associated with User A's project, User B gets 404 upon access."""
-    client = TestClient(app)
+    client = SyncRevisionClient(TestClient(app))
     user_a_id, _cookie_a, user_b_id, cookie_b = _register_users(client)
 
     async def seed():
@@ -749,7 +750,7 @@ def test_generative_draft_owner_project_mismatch(isolation_test_db):
 
 def test_spl_export_ownership_isolation(isolation_test_db):
     """User A cannot export User B's project in SPL syntax or semantic modes."""
-    client = TestClient(app)
+    client = SyncRevisionClient(TestClient(app))
     user_a_id, cookie_a, user_b_id, cookie_b = _register_users(client)
 
     async def seed():

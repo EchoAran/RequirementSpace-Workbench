@@ -129,6 +129,7 @@ async def prepare_operation(
         inputs["payload"] = action.business_payload(inputs)
         target = await action.resolve(session, user_id, inputs)
         operation.operation_id = action.operation_id
+        operation.write_basis = action.write_basis
         operation.payload = inputs["payload"]
         operation.resource_scope = target.resource_scope
         operation.scope_resolved = True

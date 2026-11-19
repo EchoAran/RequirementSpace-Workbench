@@ -10,6 +10,8 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from backend.tests.support.operations import user_write
+from backend.database.model import BranchWorkspaceModel
 from backend.api.modules.preview_convergence.application.shadow_convergence import (
     PreviewShadowConvergenceService,
 )
@@ -262,7 +264,17 @@ async def test_full_empty_project_shadow_workflow(db_session, seeded_project):
         prototype_gen_service = get_prototype_generation_service()
         import asyncio
         with patch.object(prototype_gen_service, "generate_preview", new_callable=AsyncMock) as m_gen_prev:
-            await service.commit_shadow_draft(project_id, draft_id, db_session)
+            workspace_revision = (
+                await db_session.get(BranchWorkspaceModel, ws_id)
+            ).model_revision
+            with user_write(
+                db_session,
+                operation_id="requirement.shadow.commit",
+                actor_user_id=1,
+                expected_model_revision=workspace_revision,
+                resource_scope=f"project={project_id}",
+            ):
+                await service.commit_shadow_draft(project_id, draft_id, db_session)
             await asyncio.sleep(0.05)
             m_gen_prev.assert_called_once()
 
@@ -450,7 +462,17 @@ async def test_semi_converged_project_preservation_workflow(db_session, seeded_p
         prototype_gen_service = get_prototype_generation_service()
         import asyncio
         with patch.object(prototype_gen_service, "generate_preview", new_callable=AsyncMock) as m_gen_prev:
-            await service.commit_shadow_draft(project_id, draft_id, db_session)
+            workspace_revision = (
+                await db_session.get(BranchWorkspaceModel, ws_id)
+            ).model_revision
+            with user_write(
+                db_session,
+                operation_id="requirement.shadow.commit",
+                actor_user_id=1,
+                expected_model_revision=workspace_revision,
+                resource_scope=f"project={project_id}",
+            ):
+                await service.commit_shadow_draft(project_id, draft_id, db_session)
             await asyncio.sleep(0.05)
             m_gen_prev.assert_called_once()
 
@@ -656,7 +678,17 @@ async def test_empty_project_shadow_numeric_mapping(db_session, seeded_project):
         from backend.api.modules.preview_convergence.ports import get_prototype_generation_service
         prototype_gen_service = get_prototype_generation_service()
         with patch.object(prototype_gen_service, "generate_preview", new_callable=AsyncMock) as m_gen_prev:
-            await service.commit_shadow_draft(project_id, draft_id, db_session)
+            workspace_revision = (
+                await db_session.get(BranchWorkspaceModel, ws_id)
+            ).model_revision
+            with user_write(
+                db_session,
+                operation_id="requirement.shadow.commit",
+                actor_user_id=1,
+                expected_model_revision=workspace_revision,
+                resource_scope=f"project={project_id}",
+            ):
+                await service.commit_shadow_draft(project_id, draft_id, db_session)
             m_gen_prev.assert_called_once()
 
         # 5. Verify database relation table holds parent-child relation
@@ -914,7 +946,17 @@ async def test_what_converged_missing_scenarios_workflow(db_session, seeded_proj
         from backend.api.modules.preview_convergence.ports import get_prototype_generation_service
         prototype_gen_service = get_prototype_generation_service()
         with patch.object(prototype_gen_service, "generate_preview", new_callable=AsyncMock) as m_gen_prev:
-            await service.commit_shadow_draft(project_id, draft_id, db_session)
+            workspace_revision = (
+                await db_session.get(BranchWorkspaceModel, ws_id)
+            ).model_revision
+            with user_write(
+                db_session,
+                operation_id="requirement.shadow.commit",
+                actor_user_id=1,
+                expected_model_revision=workspace_revision,
+                resource_scope=f"project={project_id}",
+            ):
+                await service.commit_shadow_draft(project_id, draft_id, db_session)
             m_gen_prev.assert_called_once()
 
         # Check DB State: Scenario and AC should now exist in the database!

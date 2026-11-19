@@ -413,7 +413,7 @@ async def test_head_commit_change_does_not_bump_model_revision(env):
         )
     assert project.activity_sequence == 1
     assert len(events) == 1
-    assert events[0].event_type == "post.create_commit"
+    assert events[0].event_type == "version.commit.create"
     assert events[0].requires_projection is False
     assert events[0].workspace_id is None
 

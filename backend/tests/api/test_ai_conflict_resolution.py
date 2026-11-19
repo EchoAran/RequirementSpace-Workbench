@@ -1,5 +1,6 @@
 import pytest
 from fastapi.testclient import TestClient
+from backend.tests.support.revision_client import SyncRevisionClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
@@ -64,7 +65,7 @@ def register_user(client, email, password):
 
 @pytest.mark.asyncio
 async def test_ai_conflict_resolution_and_task_spawning(test_db):
-    client = TestClient(app)
+    client = SyncRevisionClient(TestClient(app))
 
     owner_id, owner_cookie = register_user(client, "ai_owner@conflict.com", "password123")
 

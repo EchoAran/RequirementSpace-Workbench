@@ -9,6 +9,7 @@ import os
 
 import pytest
 from fastapi.testclient import TestClient
+from backend.tests.support.revision_client import SyncRevisionClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
@@ -69,7 +70,7 @@ def register_user(client, email, password):
 
 @pytest.mark.asyncio
 async def test_node_status_updates_baseline(test_db):
-    client = TestClient(app)
+    client = SyncRevisionClient(TestClient(app))
     user_a_id, cookie_a = register_user(client, "owner@node.test", "password123")
     client.cookies.clear()
     _user_b_id, cookie_b = register_user(client, "other@node.test", "password123")

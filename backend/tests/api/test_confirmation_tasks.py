@@ -3,6 +3,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
+from backend.tests.support.revision_client import SyncRevisionClient
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -66,7 +67,7 @@ def register_user(client, email, password):
 
 @pytest.mark.asyncio
 async def test_confirmation_tasks_workflow(test_db):
-    client = TestClient(app)
+    client = SyncRevisionClient(TestClient(app), default_branch="feature/tasks")
 
     # 1. Register users: owner, editor, reviewer, viewer, non_member
     owner_id, owner_cookie = register_user(client, "owner@test.com", "password123")

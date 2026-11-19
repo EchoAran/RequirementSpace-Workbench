@@ -33,8 +33,20 @@ from backend.application.capabilities import (
     PROJECT_MEMBER_UPDATE,
 )
 from backend.application.errors import ApplicationError
+from backend.application.operations import WRITE_BASIS_INITIALIZATION, WRITE_BASIS_USER
 
 READ_ONLY_DETAIL = "Branch is read-only or protected for current user"
+
+# 需求模型 CRUD、版本与项目生命周期动作码。稳定动作码是幂等命名空间的一部分，
+# 改名或复用会让既有回执失效，因此与入口路由名解耦。
+BRANCH_CREATE = "branch.create"
+BRANCH_RENAME = "branch.rename"
+BRANCH_DELETE = "branch.delete"
+PROJECT_UPDATE = "project.update"
+PROJECT_DELETE = "project.delete"
+COMMIT_CREATE = "version.commit.create"
+COMMIT_REVERT = "version.commit.revert"
+MERGE_REQUEST_CREATE = "version.merge_request.create"
 
 
 @dataclass(frozen=True)
@@ -72,15 +84,20 @@ class BusinessAction:
     payload_query_keys: tuple[str, ...]
     resource_keys: tuple[str, ...]
     resolve: Resolver
+    # 用户写入必须携带前置修订；初始化/系统写入由动作本身显式声明依据。
+    write_basis: str = WRITE_BASIS_USER
 
     def business_payload(self, inputs: Mapping[str, Any]) -> dict[str, Any]:
         body = inputs.get("body") or {}
         query = inputs.get("query") or {}
         payload: dict[str, Any] = {}
         if isinstance(body, Mapping):
-            for key in self.payload_body_keys:
-                if key in body:
-                    payload[key] = body[key]
+            if self.payload_body_keys == ("*",):
+                payload.update(body)
+            else:
+                for key in self.payload_body_keys:
+                    if key in body:
+                        payload[key] = body[key]
         for key in self.payload_query_keys:
             if key in query:
                 payload[key] = query[key]
@@ -290,6 +307,238 @@ async def _resolve_choice_group_generate(session, actor_user_id, inputs) -> Acti
     )
 
 
+def _crud_resolver(resource_key: str | None):
+    """需求模型 CRUD：项目 + 请求分支的 editor 写权限，实体主键进入资源范围。"""
+
+    async def resolve(session, actor_user_id, inputs):
+        return await _resolve_branch_action(
+            session,
+            actor_user_id,
+            inputs,
+            payload=_payload(inputs),
+            resources=_resource(inputs, resource_key) if resource_key else None,
+            roles=["editor"],
+            require_write=True,
+        )
+
+    return resolve
+
+
+async def _resolve_branch_create(session, actor_user_id, inputs) -> ActionTarget:
+    """新分支工作区是初始化写入：从源分支/提交恢复事实，没有可比较的前置修订。"""
+    project_public_id = _project_ref(inputs)
+    payload = _payload(inputs)
+    await load_principal(session, actor_user_id)
+    access = await require_project_role(
+        session, project_public_id, actor_user_id, ["owner", "admin", "editor"]
+    )
+    return _target(
+        access.project,
+        payload=payload,
+        resources={"branch_name": payload.get("name") or ""},
+    )
+
+
+async def _resolve_named_branch(session, actor_user_id, inputs) -> ActionTarget:
+    """分支改名/删除按路径中的真实分支解析，分支 public_id 进入资源范围。"""
+    project_public_id = _project_ref(inputs)
+    await load_principal(session, actor_user_id)
+    access = await require_project_role(
+        session, project_public_id, actor_user_id, ["owner", "admin", "editor"]
+    )
+    branch_ref = (inputs.get("path") or {}).get("branch_ref")
+    branch = await resolve_branch_access(
+        session,
+        access.project.id,
+        str(branch_ref) if branch_ref is not None else _branch_ref(inputs),
+        actor_user_id,
+        require_write=True,
+        read_only_detail=READ_ONLY_DETAIL,
+    )
+    return _target(access.project, branch, payload=_payload(inputs))
+
+
+async def _resolve_commit_revert(session, actor_user_id, inputs) -> ActionTarget:
+    return await _resolve_branch_action(
+        session,
+        actor_user_id,
+        inputs,
+        payload=_payload(inputs),
+        resources=_resource(inputs, "commit_ref"),
+        roles=["editor"],
+        require_write=True,
+    )
+
+
+async def _resolve_project_update(session, actor_user_id, inputs) -> ActionTarget:
+    return await _resolve_project_action(
+        session, actor_user_id, inputs, payload=_payload(inputs), resources=None, roles=["editor"]
+    )
+
+
+async def _resolve_project_delete(session, actor_user_id, inputs) -> ActionTarget:
+    return await _resolve_project_action(
+        session, actor_user_id, inputs, payload={}, resources=None, roles=["owner"]
+    )
+
+
+async def _resolve_version_write(session, actor_user_id, inputs) -> ActionTarget:
+    """提交与合并请求不构成需求模型事实：只校验项目编辑权限，不推进模型修订。
+
+    分支可写性由版本模块自身的入口校验（含 main 只读与合并请求路径），这里不重复
+    以“只读分支”抢先拒绝，否则会掩盖提交入口自身的输入校验。
+    """
+    return await _resolve_branch_action(
+        session,
+        actor_user_id,
+        inputs,
+        payload=_payload(inputs),
+        resources=None,
+        roles=["editor"],
+        require_write=False,
+    )
+
+
+# (路由名, 动作码, 路径资源键)
+_REQUIREMENT_CRUD_ACTIONS: tuple[tuple[str, str, str | None], ...] = (
+    ("create_actor", "requirement.actor.create", None),
+    ("update_actor", "requirement.actor.update", "actor_id"),
+    ("delete_actor", "requirement.actor.delete", "actor_id"),
+    ("create_feature", "requirement.feature.create", None),
+    ("update_feature", "requirement.feature.update", "feature_id"),
+    ("delete_feature", "requirement.feature.delete", "feature_id"),
+    ("update_feature_scope", "requirement.feature.scope.update", "feature_id"),
+    ("create_scenario", "requirement.scenario.create", None),
+    ("update_scenario", "requirement.scenario.update", "scenario_id"),
+    ("delete_scenario", "requirement.scenario.delete", "scenario_id"),
+    (
+        "create_acceptance_criterion",
+        "requirement.acceptance_criterion.create",
+        "scenario_id",
+    ),
+    (
+        "update_acceptance_criterion",
+        "requirement.acceptance_criterion.update",
+        "ac_id",
+    ),
+    (
+        "delete_acceptance_criterion",
+        "requirement.acceptance_criterion.delete",
+        "ac_id",
+    ),
+    ("create_domain_rule", "requirement.rule.create", None),
+    ("update_domain_rule", "requirement.rule.update", "rule_id"),
+    ("delete_domain_rule", "requirement.rule.delete", "rule_id"),
+    ("create_rule_link", "requirement.rule_link.create", "rule_id"),
+    ("update_rule_link", "requirement.rule_link.update", "link_id"),
+    ("delete_rule_link", "requirement.rule_link.delete", "link_id"),
+    ("replace_target_rule_links", "requirement.rule_link.replace", None),
+    ("create_business_object", "requirement.business_object.create", None),
+    ("update_business_object", "requirement.business_object.update", "bo_id"),
+    ("delete_business_object", "requirement.business_object.delete", "bo_id"),
+    (
+        "create_business_object_attribute",
+        "requirement.business_object_attribute.create",
+        "bo_id",
+    ),
+    (
+        "update_business_object_attribute",
+        "requirement.business_object_attribute.update",
+        "attr_id",
+    ),
+    (
+        "delete_business_object_attribute",
+        "requirement.business_object_attribute.delete",
+        "attr_id",
+    ),
+    ("create_flow", "requirement.flow.create", None),
+    ("update_flow", "requirement.flow.update", "flow_id"),
+    ("delete_flow", "requirement.flow.delete", "flow_id"),
+    ("create_flow_step", "requirement.flow_step.create", "flow_id"),
+    ("update_flow_step", "requirement.flow_step.update", "step_id"),
+    ("delete_flow_step", "requirement.flow_step.delete", "step_id"),
+    ("reorder_flow_steps", "requirement.flow_step.reorder", "flow_id"),
+    ("create_flow_transition", "requirement.flow_transition.create", "flow_id"),
+    ("update_flow_transition", "requirement.flow_transition.update", "transition_id"),
+    ("delete_flow_transition", "requirement.flow_transition.delete", "transition_id"),
+    ("update_user_requirements", "requirement.document.update", None),
+)
+
+
+def _build_action_table() -> dict[str, BusinessAction]:
+    actions: dict[str, BusinessAction] = {}
+    for _route_name, operation_id, resource_key in _REQUIREMENT_CRUD_ACTIONS:
+        actions[operation_id] = BusinessAction(
+            operation_id=operation_id,
+            payload_body_keys=("*",),
+            payload_query_keys=(),
+            resource_keys=(resource_key,) if resource_key else (),
+            resolve=_crud_resolver(resource_key),
+        )
+    actions.update(
+        {
+            BRANCH_CREATE: BusinessAction(
+                operation_id=BRANCH_CREATE,
+                payload_body_keys=("*",),
+                payload_query_keys=(),
+                resource_keys=("branch_name",),
+                resolve=_resolve_branch_create,
+                write_basis=WRITE_BASIS_INITIALIZATION,
+            ),
+            BRANCH_RENAME: BusinessAction(
+                operation_id=BRANCH_RENAME,
+                payload_body_keys=("*",),
+                payload_query_keys=(),
+                resource_keys=("branch_ref",),
+                resolve=_resolve_named_branch,
+            ),
+            BRANCH_DELETE: BusinessAction(
+                operation_id=BRANCH_DELETE,
+                payload_body_keys=(),
+                payload_query_keys=(),
+                resource_keys=("branch_ref",),
+                resolve=_resolve_named_branch,
+            ),
+            PROJECT_UPDATE: BusinessAction(
+                operation_id=PROJECT_UPDATE,
+                payload_body_keys=("*",),
+                payload_query_keys=(),
+                resource_keys=(),
+                resolve=_resolve_project_update,
+            ),
+            PROJECT_DELETE: BusinessAction(
+                operation_id=PROJECT_DELETE,
+                payload_body_keys=(),
+                payload_query_keys=(),
+                resource_keys=(),
+                resolve=_resolve_project_delete,
+            ),
+            COMMIT_CREATE: BusinessAction(
+                operation_id=COMMIT_CREATE,
+                payload_body_keys=("*",),
+                payload_query_keys=(),
+                resource_keys=(),
+                resolve=_resolve_version_write,
+            ),
+            COMMIT_REVERT: BusinessAction(
+                operation_id=COMMIT_REVERT,
+                payload_body_keys=("*",),
+                payload_query_keys=(),
+                resource_keys=("commit_ref",),
+                resolve=_resolve_commit_revert,
+            ),
+            MERGE_REQUEST_CREATE: BusinessAction(
+                operation_id=MERGE_REQUEST_CREATE,
+                payload_body_keys=("*",),
+                payload_query_keys=(),
+                resource_keys=(),
+                resolve=_resolve_version_write,
+            ),
+        }
+    )
+    return actions
+
+
 ACTIONS: dict[str, BusinessAction] = {
     NODE_STATUS_UPDATE: BusinessAction(
         operation_id=NODE_STATUS_UPDATE,
@@ -355,6 +604,7 @@ ACTIONS: dict[str, BusinessAction] = {
         resolve=_resolve_choice_group_generate,
     ),
 }
+ACTIONS.update(_build_action_table())
 
 ROUTE_ACTIONS: dict[str, BusinessAction] = {
     "update_node_status": ACTIONS[NODE_STATUS_UPDATE],
@@ -367,6 +617,24 @@ ROUTE_ACTIONS: dict[str, BusinessAction] = {
     "discard_choice_group": ACTIONS[CHOICE_DISCARD],
     "create_generation_choice_group": ACTIONS[CHOICE_GROUP_GENERATE],
 }
+ROUTE_ACTIONS.update(
+    {
+        route_name: ACTIONS[operation_id]
+        for route_name, operation_id, _resource_key in _REQUIREMENT_CRUD_ACTIONS
+    }
+)
+ROUTE_ACTIONS.update(
+    {
+        "create_branch": ACTIONS[BRANCH_CREATE],
+        "rename_branch": ACTIONS[BRANCH_RENAME],
+        "delete_branch": ACTIONS[BRANCH_DELETE],
+        "update_project": ACTIONS[PROJECT_UPDATE],
+        "delete_project": ACTIONS[PROJECT_DELETE],
+        "create_commit": ACTIONS[COMMIT_CREATE],
+        "revert_commit": ACTIONS[COMMIT_REVERT],
+        "create_merge_request": ACTIONS[MERGE_REQUEST_CREATE],
+    }
+)
 
 
 def action_for_route(route_name: str | None) -> BusinessAction | None:

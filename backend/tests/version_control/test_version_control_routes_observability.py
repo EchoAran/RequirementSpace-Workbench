@@ -13,12 +13,18 @@ from backend.main import app
 
 def _make_client(monkeypatch, captured, session_stub):
     """构造替换了认证/会话依赖的 TestClient。"""
+    from backend.api.dependencies.actor_context import get_actor_context
     from backend.api.dependencies.auth import get_current_user
     from backend.api.dependencies.ownership import require_project_member
+    from backend.core.actor_context import ActorContext
     from backend.database.database import get_session
 
     async def _fake_get_current_user():
         return UserModel(id=1, email="user@test.com", password_hash="h", role="admin")
+
+    async def _fake_actor_context():
+        # 本用例只验证路由异常路径到失败审计的映射，会话是纯桩：不进入写协议准备。
+        return ActorContext.user(user_id=1)
 
     def _fake_require_project_member():
         return ProjectModel(id=1, owner_user_id=1, name="P", description="")
@@ -29,6 +35,7 @@ def _make_client(monkeypatch, captured, session_stub):
     app.dependency_overrides[get_current_user] = _fake_get_current_user
     app.dependency_overrides[require_project_member] = _fake_require_project_member
     app.dependency_overrides[get_session] = _fake_get_session
+    app.dependency_overrides[get_actor_context] = _fake_actor_context
 
     # 捕获 audit_vc_failure 调用：路由模块以 from-import 绑定局部名，须逐个 monkeypatch。
     import backend.api.modules.version_control.commit_routes as commit_routes_mod

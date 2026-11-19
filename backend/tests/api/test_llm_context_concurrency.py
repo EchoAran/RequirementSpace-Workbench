@@ -23,6 +23,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
+from backend.tests.support.operations import create_branch_with_initialization
 from backend.api.dependencies.llm import get_llm_context
 from backend.api.modules.decision_workflow.public import ChoiceActionResult
 from backend.api.modules.version_control.application.branch_service import create_branch
@@ -184,7 +185,7 @@ async def _seed_feature_branch_db(session_factory, project_id, owner_user_id, na
     """Create a writable feature branch and return its workspace id."""
     async with session_factory() as session:
         def _seed(s):
-            branch = create_branch(s, project_id, BranchCreateRequest(name=name), user_id=owner_user_id)
+            branch = create_branch_with_initialization(s, project_id, BranchCreateRequest(name=name), user_id=owner_user_id)
             ws = s.scalar(select(BranchWorkspaceModel).where(BranchWorkspaceModel.branch_id == branch.id))
             return ws.id
 

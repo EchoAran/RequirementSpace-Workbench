@@ -8,6 +8,10 @@ import json
 import pytest
 from sqlalchemy import select
 
+from backend.tests.support.operations import (
+    create_branch_with_initialization,
+    initialization_write,
+)
 from backend.api.modules.version_control.application.branch_service import (
     compute_workspace_dirty_summary,
     create_branch,
@@ -50,7 +54,7 @@ from backend.database.model import (
 
 def _create_feature_branch(db, project_id, name, source_branch_public_id, user_id):
     req = BranchCreateRequest(name=name, description="", source_branch_public_id=source_branch_public_id)
-    return create_branch(db, project_id, req, user_id=user_id)
+    return create_branch_with_initialization(db, project_id, req, user_id=user_id)
 
 
 def _modify_feature_description(db, workspace_id, feature_uuid, new_description):
@@ -397,7 +401,7 @@ def _create_feature_branch_and_commit(db, project_id, branch_name, message, owne
         create_branch,
     )
     from backend.api.modules.version_control.schemas import BranchCreateRequest
-    branch = create_branch(
+    branch = create_branch_with_initialization(
         db, project_id, BranchCreateRequest(name=branch_name), user_id=owner_id,
     )
     ws = db.scalars(
@@ -523,13 +527,19 @@ def test_revert_commit_restores_workspace_and_creates_new_commit(sync_db_session
     assert feat_in_ws.description == "新功能描述 V1"
 
     # 2. 执行回滚：将分支回滚到 baseline_commit
-    revert_result = revert_commit(
+    with initialization_write(
         sync_db_session,
-        project.id,
-        branch_ref=branch.public_id,
-        target_commit_ref=baseline_commit.public_id,
-        user_id=owner,
-    )
+        operation_id="version.commit.revert",
+        actor_user_id=None,
+        resource_scope="",
+    ):
+        revert_result = revert_commit(
+            sync_db_session,
+            project.id,
+            branch_ref=branch.public_id,
+            target_commit_ref=baseline_commit.public_id,
+            user_id=owner,
+        )
     sync_db_session.commit()
 
     # 验证新生成的 Revert Commit
@@ -582,7 +592,7 @@ def test_create_branch_uses_selected_source_state(seeded_vc_project, sync_db_ses
         source_commit_public_id=source_commit.public_id if source_kind == "commit" else None,
         source_branch_public_id=source.public_id,
     )
-    child = create_branch(sync_db_session, p.project.id, req, user_id=p.user.id)
+    child = create_branch_with_initialization(sync_db_session, p.project.id, req, user_id=p.user.id)
     child_workspace = _workspace_of_branch(sync_db_session, child.id)
     assert child.head_commit_public_id == selected_commit.public_id
     assert child.source_commit_public_id == selected_commit.public_id

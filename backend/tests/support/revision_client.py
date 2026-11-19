@@ -22,29 +22,21 @@ _PROJECT_PATH = re.compile(r"/api/projects/(?P<project>[^/]+)")
 _WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
-def _merged_query(url: httpx.URL, kwargs: dict, base_params) -> dict:
-    """按 httpx 的实际合并顺序解析 query：URL < client.params < 本次请求 params。"""
-    merged: dict = dict(url.params.items())
-    if base_params is not None:
-        merged.update(dict(httpx.QueryParams(base_params).items()))
-    request_params = kwargs.get("params")
-    if request_params is not None:
-        merged.update(dict(httpx.QueryParams(request_params).items()))
-    return merged
-
-
 def _target(
+    client,
+    method: str,
     url: str,
     kwargs: dict,
     default_branch: str | None,
-    base_params=None,
 ) -> tuple[str, str | None] | None:
-    parsed = httpx.URL(str(url))
+    """以底层客户端实际构造的 Request.url 为准解析目标（含 base_url/params 合并）。"""
+    request = client.build_request(method, url, **kwargs)
+    parsed = request.url
     match = _PROJECT_PATH.search(parsed.path)
     if match is None:
         return None
-    branch = _merged_query(parsed, kwargs, base_params).get("branch") or default_branch
-    return match.group("project"), str(branch) if branch else None
+    branch = parsed.params.get("branch") or default_branch
+    return match.group("project"), (str(branch) if branch else None)
 
 
 def _has_revision(kwargs: dict) -> bool:
@@ -89,10 +81,7 @@ class SyncRevisionClient:
     def request(self, method: str, url: str, **kwargs):
         if method.upper() in _WRITE_METHODS and not _has_revision(kwargs):
             target = _target(
-                url,
-                kwargs,
-                self._default_branch,
-                getattr(self._client, "params", None),
+                self._client, method, url, kwargs, self._default_branch
             )
             if target is not None:
                 revision = self._hydrate(*target)
@@ -142,10 +131,7 @@ class AsyncRevisionClient:
     async def request(self, method: str, url: str, **kwargs):
         if method.upper() in _WRITE_METHODS and not _has_revision(kwargs):
             target = _target(
-                url,
-                kwargs,
-                self._default_branch,
-                getattr(self._client, "params", None),
+                self._client, method, url, kwargs, self._default_branch
             )
             if target is not None:
                 revision = await self._hydrate(*target)

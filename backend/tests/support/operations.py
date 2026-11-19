@@ -40,6 +40,26 @@ def initialization_write(
         db.info.pop("operation", None)
 
 
+def create_branch_with_initialization(*args, **kwargs):
+    """测试直接创建分支时显式声明一次初始化上下文（生命周期限定于本次调用）。
+
+    等价于 HTTP 入口由共同协议登记 ``branch.create`` 的行为，不依赖服务内部兜底。
+    """
+    from backend.api.modules.version_control.application.branch_service import create_branch
+
+    db = kwargs.get("db") or args[0]
+    project_id = kwargs.get("project_id") or args[1]
+    request = kwargs.get("req") or kwargs.get("request") or args[2]
+    user_id = kwargs.get("user_id") or (args[3] if len(args) > 3 else None)
+    with initialization_write(
+        db,
+        operation_id="branch.create",
+        actor_user_id=user_id,
+        resource_scope=f"project={project_id};branch={getattr(request, 'name', '')}",
+    ):
+        return create_branch(*args, **kwargs)
+
+
 @contextmanager
 def user_write(
     db,

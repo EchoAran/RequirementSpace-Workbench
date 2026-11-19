@@ -418,6 +418,30 @@ async def test_head_commit_change_does_not_bump_model_revision(env):
     assert events[0].workspace_id is None
 
 
+def test_initialization_context_is_scoped_to_one_action():
+    from backend.tests.support.operations import initialization_write
+
+    class _Session:
+        def __init__(self):
+            self.info = {}
+
+    db = _Session()
+    with initialization_write(db, operation_id="branch.create"):
+        assert db.info.get("operation") is not None
+        assert db.info["operation"].write_basis == "initialization"
+    # 动作结束后不残留，下一用户命令不能复用初始化依据。
+    assert db.info.get("operation") is None
+
+
+def test_branch_target_resolution_prefers_body_then_query():
+    from backend.application.actions import _branch_ref
+
+    assert _branch_ref({"body": {"branch_ref": "feature-a"}, "query": {"branch": "query-b"}}) == "feature-a"
+    assert _branch_ref({"body": {}, "query": {"branch": "query-b"}}) == "query-b"
+    assert _branch_ref({"body": {"branch_ref": "feature-a"}, "query": {}}) == "feature-a"
+    assert _branch_ref({"body": {}, "query": {}}) is None
+
+
 async def test_same_base_revision_http_conflict_contract(env):
     client, _owner_id, project_public_id, state = await _start(
         env, 0, "stale-revision", "a02/stale"

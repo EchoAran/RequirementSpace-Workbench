@@ -5,6 +5,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from backend.tests.support.operations import create_branch_with_initialization
 from backend.api.modules.preview_convergence.application.prototype_generation import (
     PrototypeGenerationService,
 )
@@ -123,7 +124,7 @@ async def test_commit_preserves_topological_order_and_prototype_id_mapping(db_se
     project, main_workspace_id, main_branch_ref = await _add_project(db_session)
 
     def _create_exploration(sync_session):
-        branch = create_branch(
+        branch = create_branch_with_initialization(
             sync_session,
             project.id,
             BranchCreateRequest(name="exploration", source_branch_public_id=main_branch_ref),

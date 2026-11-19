@@ -10,6 +10,7 @@ import logging
 
 import pytest
 
+from backend.tests.support.operations import create_branch_with_initialization
 from backend.api.modules.version_control.application import merge_execution
 from backend.api.modules.version_control.application.diff_service import get_diff
 
@@ -38,7 +39,7 @@ def merge_project(sync_db_session, seeded_vc_project):
     )
     from backend.api.modules.version_control.schemas import BranchCreateRequest
     project = seeded_vc_project.project
-    feature = create_branch(
+    feature = create_branch_with_initialization(
         sync_db_session, project.id,
         BranchCreateRequest(name="feature/merge"),
         user_id=project.owner_user_id,
@@ -105,7 +106,7 @@ def test_merge_conflict_detected_by_preview(sync_db_session, merge_project, capl
     )
 
     project, feature, main = merge_project
-    feature2 = create_branch(
+    feature2 = create_branch_with_initialization(
         sync_db_session, project.id,
         BranchCreateRequest(name="feature/conflict-tgt", source_branch_public_id=main.public_id),
         user_id=project.owner_user_id,

@@ -2,6 +2,7 @@
 import pytest
 from sqlalchemy import func, select
 
+from backend.tests.support.operations import create_branch_with_initialization
 from backend.api.modules.version_control.application.clean_initialization import (
     initialize_project_version_control,
 )
@@ -46,7 +47,7 @@ def seeded_vc_and_branches(sync_db_session, seeded_project):
     initialize_project_version_control(sync_db_session, seeded_project)
     sync_db_session.commit()
 
-    feature = create_branch(
+    feature = create_branch_with_initialization(
         sync_db_session, seeded_project.id,
         BranchCreateRequest(name="feature/mr-test"),
         user_id=seeded_project.owner_user_id,
@@ -490,7 +491,7 @@ def test_target_advance_stales_approvals_but_not_comments(sync_db_session, seede
     """target-only 推进：审批 stale + 评论保持不变。使用非 main 的目标分支（main 受保护不可直接提交）。"""
     project, feature, main = seeded_vc_and_branches
     # 创建第二个 feature 分支作为 target
-    target_feat = create_branch(
+    target_feat = create_branch_with_initialization(
         sync_db_session, project.id,
         BranchCreateRequest(name="feature/target-mr", source_branch_public_id=main.public_id),
         user_id=project.owner_user_id,

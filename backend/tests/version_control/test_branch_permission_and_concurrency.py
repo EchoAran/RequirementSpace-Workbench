@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from backend.tests.support.operations import create_branch_with_initialization
 from backend.api.modules.version_control.application.clean_initialization import (
     create_initial_workspace,
     finalize_initial_commit,
@@ -82,7 +83,7 @@ def test_branch_permission_policies(sync_db_session, seeded_project):
 
     # 由 seeded_project owner (user_id=2) 创建分支 feature/author-a
     b_req = BranchCreateRequest(name="feature/author-a")
-    branch_a_detail = create_branch(sync_db_session, seeded_project.id, b_req, user_id=seeded_project.owner_user_id)
+    branch_a_detail = create_branch_with_initialization(sync_db_session, seeded_project.id, b_req, user_id=seeded_project.owner_user_id)
 
     # 1. 普通 Member User B 尝试访问 main (protected 分支): can_write 必须为 False
     _, _, perms_b_main = resolve_branch_context(sync_db_session, seeded_project.id, "main", user_id=user_b.id)
@@ -114,7 +115,7 @@ def test_delete_branch_with_open_mr(sync_db_session, seeded_project):
 
     initialize_project_version_control(sync_db_session, seeded_project)
 
-    b_detail = create_branch(sync_db_session, seeded_project.id, BranchCreateRequest(name="feature/mr-branch"), user_id=seeded_project.owner_user_id)
+    b_detail = create_branch_with_initialization(sync_db_session, seeded_project.id, BranchCreateRequest(name="feature/mr-branch"), user_id=seeded_project.owner_user_id)
     # 创建真实 MR（source=feature/mr-branch → target=main）
     create_merge_request(
         sync_db_session, seeded_project.id,
@@ -142,8 +143,8 @@ async def test_actor_service_workspace_scoping(async_db_session, seeded_project)
 
     await async_db_session.run_sync(lambda s: initialize_project_version_control(s, seeded_project))
 
-    b_a = await async_db_session.run_sync(lambda s: create_branch(s, seeded_project.id, BranchCreateRequest(name="feature/actor-a"), user_id=seeded_project.owner_user_id))
-    b_b = await async_db_session.run_sync(lambda s: create_branch(s, seeded_project.id, BranchCreateRequest(name="feature/actor-b"), user_id=seeded_project.owner_user_id))
+    b_a = await async_db_session.run_sync(lambda s: create_branch_with_initialization(s, seeded_project.id, BranchCreateRequest(name="feature/actor-a"), user_id=seeded_project.owner_user_id))
+    b_b = await async_db_session.run_sync(lambda s: create_branch_with_initialization(s, seeded_project.id, BranchCreateRequest(name="feature/actor-b"), user_id=seeded_project.owner_user_id))
 
     actor_service = ActorService()
 
@@ -176,7 +177,7 @@ def test_project_detail_read_does_not_mutate_project_orm_entity(sync_db_session,
     orig_reqs = seeded_project.user_requirements
 
     # 创建 feature 分支并给其 BranchWorkspace 设置新文本
-    b_feat = create_branch(sync_db_session, seeded_project.id, BranchCreateRequest(name="feature/detail-test"), user_id=seeded_project.owner_user_id)
+    b_feat = create_branch_with_initialization(sync_db_session, seeded_project.id, BranchCreateRequest(name="feature/detail-test"), user_id=seeded_project.owner_user_id)
     ws = sync_db_session.scalars(_select_stmt := __import__("sqlalchemy").select(__import__("backend.database.model").database.model.BranchWorkspaceModel).where(__import__("backend.database.model").database.model.BranchWorkspaceModel.id == b_feat.workspace_id)).first()
     ws.user_requirements = "Isolated Feature Branch Requirements Text"
     sync_db_session.commit()
@@ -204,8 +205,8 @@ async def test_feature_service_workspace_scoping_and_cross_workspace_rejection(a
 
     await async_db_session.run_sync(lambda s: initialize_project_version_control(s, seeded_project))
 
-    b_a = await async_db_session.run_sync(lambda s: create_branch(s, seeded_project.id, BranchCreateRequest(name="feature/feat-a"), user_id=seeded_project.owner_user_id))
-    b_b = await async_db_session.run_sync(lambda s: create_branch(s, seeded_project.id, BranchCreateRequest(name="feature/feat-b"), user_id=seeded_project.owner_user_id))
+    b_a = await async_db_session.run_sync(lambda s: create_branch_with_initialization(s, seeded_project.id, BranchCreateRequest(name="feature/feat-a"), user_id=seeded_project.owner_user_id))
+    b_b = await async_db_session.run_sync(lambda s: create_branch_with_initialization(s, seeded_project.id, BranchCreateRequest(name="feature/feat-b"), user_id=seeded_project.owner_user_id))
 
     feature_service = FeatureService()
 
@@ -245,7 +246,7 @@ def test_rename_branch_permission_enforcement(sync_db_session, seeded_project):
     sync_db_session.commit()
 
     # 由 Owner 创建分支
-    b_owner = create_branch(sync_db_session, seeded_project.id, BranchCreateRequest(name="feature/owner-branch"), user_id=seeded_project.owner_user_id)
+    b_owner = create_branch_with_initialization(sync_db_session, seeded_project.id, BranchCreateRequest(name="feature/owner-branch"), user_id=seeded_project.owner_user_id)
 
     # 普通 Member 试图重命名该分支 -> 抛错
     with pytest.raises(ValueError, match="Cannot rename protected main branch or branch owned by another user"):
@@ -269,7 +270,7 @@ def test_main_branch_direct_write_prohibited_and_returns_false(sync_db_session, 
     assert perms["can_rename"] is False
 
     # Owner 创建 feature 分支，校验 feature 分支可写
-    b_feat = create_branch(sync_db_session, seeded_project.id, BranchCreateRequest(name="feature/writable-test"), user_id=seeded_project.owner_user_id)
+    b_feat = create_branch_with_initialization(sync_db_session, seeded_project.id, BranchCreateRequest(name="feature/writable-test"), user_id=seeded_project.owner_user_id)
     assert b_feat.permissions.can_write is True
 
 
@@ -301,8 +302,8 @@ async def test_business_object_flow_scope_workspace_scoping(async_db_session, se
 
     await async_db_session.run_sync(lambda s: initialize_project_version_control(s, seeded_project))
 
-    b_a = await async_db_session.run_sync(lambda s: create_branch(s, seeded_project.id, BranchCreateRequest(name="feature/domain-a"), user_id=seeded_project.owner_user_id))
-    b_b = await async_db_session.run_sync(lambda s: create_branch(s, seeded_project.id, BranchCreateRequest(name="feature/domain-b"), user_id=seeded_project.owner_user_id))
+    b_a = await async_db_session.run_sync(lambda s: create_branch_with_initialization(s, seeded_project.id, BranchCreateRequest(name="feature/domain-a"), user_id=seeded_project.owner_user_id))
+    b_b = await async_db_session.run_sync(lambda s: create_branch_with_initialization(s, seeded_project.id, BranchCreateRequest(name="feature/domain-b"), user_id=seeded_project.owner_user_id))
 
     bo_svc = BusinessObjectService()
     flow_svc = FlowService()
@@ -338,7 +339,7 @@ async def test_kano_status_workspace_isolation(async_db_session, seeded_project)
     orig_proj_kano = seeded_project.kano_status
 
     # 创建 feature 分支
-    b_feat = await async_db_session.run_sync(lambda s: create_branch(s, seeded_project.id, BranchCreateRequest(name="feature/kano-test"), user_id=seeded_project.owner_user_id))
+    b_feat = await async_db_session.run_sync(lambda s: create_branch_with_initialization(s, seeded_project.id, BranchCreateRequest(name="feature/kano-test"), user_id=seeded_project.owner_user_id))
 
     scope_svc = ScopeService()
     # 在 feature 分支更新 kano_status 为 "skipped"
@@ -365,7 +366,7 @@ async def test_scope_draft_branch_drift_detection(async_db_session, seeded_proje
     from backend.api.modules.version_control.schemas import BranchCreateRequest
 
     await async_db_session.run_sync(lambda s: initialize_project_version_control(s, seeded_project))
-    b_feat = await async_db_session.run_sync(lambda s: create_branch(s, seeded_project.id, BranchCreateRequest(name="feature/drift-test"), user_id=seeded_project.owner_user_id))
+    b_feat = await async_db_session.run_sync(lambda s: create_branch_with_initialization(s, seeded_project.id, BranchCreateRequest(name="feature/drift-test"), user_id=seeded_project.owner_user_id))
 
     draft_id = "test_draft_drift_id"
     payload = {
@@ -411,8 +412,8 @@ async def test_finding_override_workspace_isolation(async_db_session, seeded_pro
     from backend.api.modules.version_control.schemas import BranchCreateRequest
 
     await async_db_session.run_sync(lambda s: initialize_project_version_control(s, seeded_project))
-    b_a = await async_db_session.run_sync(lambda s: create_branch(s, seeded_project.id, BranchCreateRequest(name="feature/finding-a"), user_id=seeded_project.owner_user_id))
-    b_b = await async_db_session.run_sync(lambda s: create_branch(s, seeded_project.id, BranchCreateRequest(name="feature/finding-b"), user_id=seeded_project.owner_user_id))
+    b_a = await async_db_session.run_sync(lambda s: create_branch_with_initialization(s, seeded_project.id, BranchCreateRequest(name="feature/finding-a"), user_id=seeded_project.owner_user_id))
+    b_b = await async_db_session.run_sync(lambda s: create_branch_with_initialization(s, seeded_project.id, BranchCreateRequest(name="feature/finding-b"), user_id=seeded_project.owner_user_id))
 
     svc = FindingService()
     dummy_finding_id = "what:empty_features"
@@ -443,7 +444,7 @@ async def test_scope_generation_draft_workspace_scoping(async_db_session, seeded
     from backend.database.model import BranchWorkspaceModel, FeatureModel
 
     await async_db_session.run_sync(lambda s: initialize_project_version_control(s, seeded_project))
-    b_feat = await async_db_session.run_sync(lambda s: create_branch(s, seeded_project.id, BranchCreateRequest(name="feature/scope-draft-ws"), user_id=seeded_project.owner_user_id))
+    b_feat = await async_db_session.run_sync(lambda s: create_branch_with_initialization(s, seeded_project.id, BranchCreateRequest(name="feature/scope-draft-ws"), user_id=seeded_project.owner_user_id))
     async_db_session.add(
         FeatureModel(
             project_id=seeded_project.id,
@@ -501,7 +502,7 @@ async def test_scope_generation_persists_scope_in_branch_workspace(async_db_sess
     await async_db_session.flush()
     await async_db_session.run_sync(lambda s: finalize_initial_commit(s, seeded_project, main_branch, main_workspace))
     branch = await async_db_session.run_sync(
-        lambda s: create_branch(
+        lambda s: create_branch_with_initialization(
             s,
             seeded_project.id,
             BranchCreateRequest(name="feature/scope-persist-ws"),
@@ -584,7 +585,7 @@ def test_active_branch_preference_persistence(sync_db_session, seeded_project):
     from backend.api.modules.version_control.schemas import BranchCreateRequest
 
     initialize_project_version_control(sync_db_session, seeded_project)
-    create_branch(sync_db_session, seeded_project.id, BranchCreateRequest(name="feature/pref-test"), user_id=seeded_project.owner_user_id)
+    create_branch_with_initialization(sync_db_session, seeded_project.id, BranchCreateRequest(name="feature/pref-test"), user_id=seeded_project.owner_user_id)
 
     # 默认获取返回 default/main
     pref = get_active_branch_preference(sync_db_session, seeded_project.id, seeded_project.owner_user_id)
@@ -666,7 +667,7 @@ def test_project_exports_branch_filenames_integration():
                 db.flush()
                 initialize_project_version_control(db, project)
                 # Create branch
-                create_branch(db, project.id, BranchCreateRequest(name="feature/test-export"), user_id=user.id)
+                create_branch_with_initialization(db, project.id, BranchCreateRequest(name="feature/test-export"), user_id=user.id)
                 db.commit()
 
             await conn.run_sync(seed_data)
@@ -818,8 +819,8 @@ def test_issue_repair_regenerate_drift_mismatch_integration():
                 db.flush()
                 initialize_project_version_control(db, project)
                 # Create branch
-                create_branch(db, project.id, BranchCreateRequest(name="feature/repair-branch"), user_id=user.id)
-                create_branch(db, project.id, BranchCreateRequest(name="feature/other-branch"), user_id=user.id)
+                create_branch_with_initialization(db, project.id, BranchCreateRequest(name="feature/repair-branch"), user_id=user.id)
+                create_branch_with_initialization(db, project.id, BranchCreateRequest(name="feature/other-branch"), user_id=user.id)
                 db.commit()
 
             await conn.run_sync(seed_data)

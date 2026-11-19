@@ -17,6 +17,7 @@ if "LLM_CONFIG_ENCRYPTION_KEY" not in os.environ:
 
 from sqlalchemy import select
 
+from backend.tests.support.operations import create_branch_with_initialization
 from backend.api.modules.version_control.application.branch_service import create_branch
 from backend.api.modules.version_control.application.clean_initialization import create_initial_workspace
 from backend.api.modules.version_control.schemas import BranchCreateRequest
@@ -76,7 +77,7 @@ async def test_audit_logs_baseline(test_db):
         await session.run_sync(lambda s: create_initial_workspace(s, project))
 
         def _seed(s):
-            branch = create_branch(s, project.id, BranchCreateRequest(name="feature/audit"), user_id=user_id)
+            branch = create_branch_with_initialization(s, project.id, BranchCreateRequest(name="feature/audit"), user_id=user_id)
             ws = s.scalar(select(BranchWorkspaceModel).where(BranchWorkspaceModel.branch_id == branch.id))
             return ws.id
 

@@ -10,6 +10,7 @@ Covers:
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
+from backend.tests.support.operations import create_branch_with_initialization
 from backend.tests.support.revision_client import SyncRevisionClient
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
@@ -178,10 +179,10 @@ async def test_cross_workspace_subentity_rejection(matrix_test_db):
         await session.commit()
 
         br_a = await session.run_sync(
-            lambda s: create_branch(s, project.id, BranchCreateRequest(name="feature/alpha", source_branch_public_id="main"))
+            lambda s: create_branch_with_initialization(s, project.id, BranchCreateRequest(name="feature/alpha", source_branch_public_id="main"))
         )
         br_b = await session.run_sync(
-            lambda s: create_branch(s, project.id, BranchCreateRequest(name="feature/beta", source_branch_public_id="main"))
+            lambda s: create_branch_with_initialization(s, project.id, BranchCreateRequest(name="feature/beta", source_branch_public_id="main"))
         )
 
         _, ws_a, _ = await session.run_sync(lambda s: resolve_branch_context(s, project.id, br_a.public_id))
@@ -300,7 +301,7 @@ async def test_child_entity_creation_workspace_attribution(matrix_test_db):
 
         await session.run_sync(lambda s: initialize_project_version_control(s, project))
         br_a = await session.run_sync(
-            lambda s: create_branch(s, project.id, BranchCreateRequest(name="feature/attr-test", source_branch_public_id="main"))
+            lambda s: create_branch_with_initialization(s, project.id, BranchCreateRequest(name="feature/attr-test", source_branch_public_id="main"))
         )
         _, ws_a, _ = await session.run_sync(lambda s: resolve_branch_context(s, project.id, br_a.public_id))
 
@@ -611,10 +612,10 @@ async def test_cross_branch_perception_draft_creation_rejected(matrix_test_db):
         await session.run_sync(lambda s: initialize_project_version_control(s, project))
 
         await session.run_sync(
-            lambda s: create_branch(s, project.id, BranchCreateRequest(name="feature/alpha", source_branch_public_id="main"))
+            lambda s: create_branch_with_initialization(s, project.id, BranchCreateRequest(name="feature/alpha", source_branch_public_id="main"))
         )
         br_b = await session.run_sync(
-            lambda s: create_branch(s, project.id, BranchCreateRequest(name="feature/beta", source_branch_public_id="main"))
+            lambda s: create_branch_with_initialization(s, project.id, BranchCreateRequest(name="feature/beta", source_branch_public_id="main"))
         )
         _, ws_b, _ = await session.run_sync(lambda s: resolve_branch_context(s, project.id, br_b.public_id))
 
@@ -674,10 +675,10 @@ async def test_cross_branch_draft_confirmation_invalidation_isolation(matrix_tes
         await session.run_sync(lambda s: initialize_project_version_control(s, project))
 
         br_a = await session.run_sync(
-            lambda s: create_branch(s, project.id, BranchCreateRequest(name="feature/alpha", source_branch_public_id="main"))
+            lambda s: create_branch_with_initialization(s, project.id, BranchCreateRequest(name="feature/alpha", source_branch_public_id="main"))
         )
         br_b = await session.run_sync(
-            lambda s: create_branch(s, project.id, BranchCreateRequest(name="feature/beta", source_branch_public_id="main"))
+            lambda s: create_branch_with_initialization(s, project.id, BranchCreateRequest(name="feature/beta", source_branch_public_id="main"))
         )
         _, ws_a, _ = await session.run_sync(lambda s: resolve_branch_context(s, project.id, br_a.public_id))
         _, ws_b, _ = await session.run_sync(lambda s: resolve_branch_context(s, project.id, br_b.public_id))
@@ -775,10 +776,10 @@ async def test_perception_slot_workspace_isolation(matrix_test_db):
         await session.run_sync(lambda s: initialize_project_version_control(s, project))
 
         br_a = await session.run_sync(
-            lambda s: create_branch(s, project.id, BranchCreateRequest(name="feature/alpha", source_branch_public_id="main"))
+            lambda s: create_branch_with_initialization(s, project.id, BranchCreateRequest(name="feature/alpha", source_branch_public_id="main"))
         )
         br_b = await session.run_sync(
-            lambda s: create_branch(s, project.id, BranchCreateRequest(name="feature/beta", source_branch_public_id="main"))
+            lambda s: create_branch_with_initialization(s, project.id, BranchCreateRequest(name="feature/beta", source_branch_public_id="main"))
         )
         _, ws_a, _ = await session.run_sync(lambda s: resolve_branch_context(s, project.id, br_a.public_id))
         _, ws_b, _ = await session.run_sync(lambda s: resolve_branch_context(s, project.id, br_b.public_id))
@@ -930,10 +931,10 @@ async def test_job_executor_loads_only_branch_context(matrix_test_db, monkeypatc
         await session.run_sync(lambda s: initialize_project_version_control(s, project))
 
         br_a = await session.run_sync(
-            lambda s: create_branch(s, project.id, BranchCreateRequest(name="feature/exec-a", source_branch_public_id="main"))
+            lambda s: create_branch_with_initialization(s, project.id, BranchCreateRequest(name="feature/exec-a", source_branch_public_id="main"))
         )
         br_b = await session.run_sync(
-            lambda s: create_branch(s, project.id, BranchCreateRequest(name="feature/exec-b", source_branch_public_id="main"))
+            lambda s: create_branch_with_initialization(s, project.id, BranchCreateRequest(name="feature/exec-b", source_branch_public_id="main"))
         )
         _, ws_a, _ = await session.run_sync(lambda s: resolve_branch_context(s, project.id, br_a.public_id))
         _, ws_b, _ = await session.run_sync(lambda s: resolve_branch_context(s, project.id, br_b.public_id))
@@ -1030,10 +1031,10 @@ async def test_requirements_write_service_invalidates_only_target_branch(matrix_
         await session.run_sync(lambda s: initialize_project_version_control(s, project))
 
         br_a = await session.run_sync(
-            lambda s: create_branch(s, project.id, BranchCreateRequest(name="feature/inval-a", source_branch_public_id="main"))
+            lambda s: create_branch_with_initialization(s, project.id, BranchCreateRequest(name="feature/inval-a", source_branch_public_id="main"))
         )
         br_b = await session.run_sync(
-            lambda s: create_branch(s, project.id, BranchCreateRequest(name="feature/inval-b", source_branch_public_id="main"))
+            lambda s: create_branch_with_initialization(s, project.id, BranchCreateRequest(name="feature/inval-b", source_branch_public_id="main"))
         )
         _, ws_a, _ = await session.run_sync(lambda s: resolve_branch_context(s, project.id, br_a.public_id))
         _, ws_b, _ = await session.run_sync(lambda s: resolve_branch_context(s, project.id, br_b.public_id))
@@ -1151,10 +1152,10 @@ async def test_next_suggestion_branch_isolation_and_guards(matrix_test_db):
         await session.run_sync(lambda s: initialize_project_version_control(s, project))
 
         br_a = await session.run_sync(
-            lambda s: create_branch(s, project.id, BranchCreateRequest(name="feature/ns-a", source_branch_public_id="main"))
+            lambda s: create_branch_with_initialization(s, project.id, BranchCreateRequest(name="feature/ns-a", source_branch_public_id="main"))
         )
         br_b = await session.run_sync(
-            lambda s: create_branch(s, project.id, BranchCreateRequest(name="feature/ns-b", source_branch_public_id="main"))
+            lambda s: create_branch_with_initialization(s, project.id, BranchCreateRequest(name="feature/ns-b", source_branch_public_id="main"))
         )
         _, ws_a, _ = await session.run_sync(lambda s: resolve_branch_context(s, project.id, br_a.public_id))
         _, ws_b, _ = await session.run_sync(lambda s: resolve_branch_context(s, project.id, br_b.public_id))

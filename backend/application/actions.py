@@ -131,8 +131,17 @@ def _target(
 
 
 def _branch_ref(inputs: Mapping[str, Any]) -> str | None:
-    query = inputs.get("query") or {}
-    value = query.get("branch") or query.get("branch_ref")
+    """按既有优先级解析唯一真实目标：正文 branch_ref 优先，其次 query 的 branch/branch_ref。
+
+    授权、版本依据、资源范围、摘要与执行必须复用这一个结果，不再各自解析。
+    """
+    value = None
+    body = inputs.get("body")
+    if isinstance(body, Mapping):
+        value = body.get("branch_ref")
+    if value is None:
+        query = inputs.get("query") or {}
+        value = query.get("branch") or query.get("branch_ref")
     if value is None:
         return None
     value = str(value).strip()
@@ -340,22 +349,22 @@ async def _resolve_branch_create(session, actor_user_id, inputs) -> ActionTarget
 
 
 async def _resolve_named_branch(session, actor_user_id, inputs) -> ActionTarget:
-    """分支改名/删除按路径中的真实分支解析，分支 public_id 进入资源范围。"""
+    """分支改名/删除：资源身份取自请求路径（改名/删除后仍可回放原回执）。
+
+    这类动作会改变或删除自身，因此解析阶段不要求目标分支仍存在；项目级编辑授权
+    仍在动作前校验，分支存在性、只读与保护校验由版本模块的入口继续执行。
+    """
     project_public_id = _project_ref(inputs)
     await load_principal(session, actor_user_id)
     access = await require_project_role(
         session, project_public_id, actor_user_id, ["owner", "admin", "editor"]
     )
     branch_ref = (inputs.get("path") or {}).get("branch_ref")
-    branch = await resolve_branch_access(
-        session,
-        access.project.id,
-        str(branch_ref) if branch_ref is not None else _branch_ref(inputs),
-        actor_user_id,
-        require_write=True,
-        read_only_detail=READ_ONLY_DETAIL,
+    return _target(
+        access.project,
+        payload=_payload(inputs),
+        resources={"branch_ref": "" if branch_ref is None else str(branch_ref)},
     )
-    return _target(access.project, branch, payload=_payload(inputs))
 
 
 async def _resolve_commit_revert(session, actor_user_id, inputs) -> ActionTarget:

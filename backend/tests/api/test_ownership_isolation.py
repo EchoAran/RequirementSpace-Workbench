@@ -10,6 +10,7 @@ import os
 
 import pytest
 from fastapi.testclient import TestClient
+from backend.tests.support.operations import create_branch_with_initialization
 from backend.tests.support.revision_client import SyncRevisionClient
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
@@ -100,7 +101,7 @@ async def _seed_writable_workspace(session, project, user_id, branch_name="featu
     await session.run_sync(lambda s: create_initial_workspace(s, project))
 
     def _create(s):
-        branch = create_branch(s, project.id, BranchCreateRequest(name=branch_name), user_id=user_id)
+        branch = create_branch_with_initialization(s, project.id, BranchCreateRequest(name=branch_name), user_id=user_id)
         ws = s.scalar(select(BranchWorkspaceModel).where(BranchWorkspaceModel.branch_id == branch.id))
         return ws.id
 

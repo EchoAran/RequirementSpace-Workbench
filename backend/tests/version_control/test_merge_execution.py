@@ -9,6 +9,10 @@ import pytest
 from sqlalchemy import func, select
 
 from backend.api.modules.version_control.application.branch_service import create_branch
+from backend.tests.support.operations import (
+    create_branch_with_initialization,
+    initialization_write,
+)
 from backend.api.modules.version_control.application.commit_service import (
     create_commit,
 )
@@ -18,7 +22,7 @@ from backend.api.modules.version_control.application.errors import (
 )
 from backend.api.modules.version_control.application.merge_execution import (
     get_merge_preview,
-    perform_merge,
+    perform_merge as _perform_merge,
 )
 from backend.api.modules.version_control.application.merge_service import (
     create_merge_request,
@@ -27,6 +31,18 @@ from backend.api.modules.version_control.application.merge_service import (
 from backend.api.modules.version_control.application.workspace_serializer import (
     serialize_workspace,
 )
+
+
+def perform_merge(*args, **kwargs):
+    """测试直接执行合并时显式声明一次写入上下文；生产入口由请求级操作提供。"""
+    db = kwargs.get("db") or args[0]
+    with initialization_write(
+        db,
+        operation_id="version.merge.perform",
+        actor_user_id=kwargs.get("user_id"),
+        resource_scope="",
+    ):
+        return _perform_merge(*args, **kwargs)
 from backend.api.modules.version_control.schemas import (
     BranchCreateRequest,
     CommitCreateRequest,
@@ -54,7 +70,7 @@ from backend.database.model import (
 def merge_project(sync_db_session, seeded_vc_project):
     """基于已迁移且含完整模型的种子项目，创建 main + feature 分支用于合并测试。"""
     project = seeded_vc_project.project
-    feature = create_branch(
+    feature = create_branch_with_initialization(
         sync_db_session, project.id,
         BranchCreateRequest(name="feature/merge"),
         user_id=project.owner_user_id,
@@ -284,7 +300,7 @@ def test_merge_conflict_preview_and_resolution(sync_db_session, merge_project):
     # target(main) 也改 name —— main 受保护，改用 feature2 分支作为 target 测试，但这里 main 不能直接提交。
     # 采用 feature2 → main 的 MR，其中 target(main) 通过另一分支先合入一次改动后再建 MR。
     # 简单方案：把“两侧改同一字段”放在两个 feature 分支之间（feature 改 name，feature2 改 name）。
-    feature2 = create_branch(
+    feature2 = create_branch_with_initialization(
         sync_db_session, project.id,
         BranchCreateRequest(name="feature2", source_branch_public_id=main.public_id),
         user_id=project.owner_user_id,
@@ -450,7 +466,7 @@ def test_merge_rejects_stale_preview_target_head(sync_db_session, merge_project)
     _approve_mr(sync_db_session, project, mr, admin.id)
 
     preview = get_merge_preview(sync_db_session, project.id, mr.public_id)
-    feature2 = create_branch(
+    feature2 = create_branch_with_initialization(
         sync_db_session, project.id,
         BranchCreateRequest(name="feature/advance-main", source_branch_public_id=main.public_id),
         user_id=project.owner_user_id,
@@ -511,7 +527,7 @@ def test_changes_requested_blocks_merge(sync_db_session, merge_project):
 def test_merge_records_conflict_resolution_audit(sync_db_session, merge_project):
     """合并时写入冲突解决审计，记录冲突 ID 与选择。"""
     project, feature, main = merge_project
-    feature2 = create_branch(
+    feature2 = create_branch_with_initialization(
         sync_db_session, project.id,
         BranchCreateRequest(name="feature/audit-tgt", source_branch_public_id=main.public_id),
         user_id=project.owner_user_id,
@@ -560,7 +576,7 @@ def test_merge_advances_other_mr_approvals_stale(sync_db_session, merge_project)
         user_id=project.owner_user_id,
     )
 
-    feature_b = create_branch(
+    feature_b = create_branch_with_initialization(
         sync_db_session, project.id,
         BranchCreateRequest(name="feature/b", source_branch_public_id=main.public_id),
         user_id=project.owner_user_id,
@@ -570,7 +586,7 @@ def test_merge_advances_other_mr_approvals_stale(sync_db_session, merge_project)
     mr_b = _create_mr(db=sync_db_session, project=project, source=feature_b, target=main, title="MR B")
     _approve_mr(sync_db_session, project, mr_b, admin_b.id)
 
-    feature_c = create_branch(
+    feature_c = create_branch_with_initialization(
         sync_db_session, project.id,
         BranchCreateRequest(name="feature/c", source_branch_public_id=main.public_id),
         user_id=project.owner_user_id,

@@ -3,6 +3,7 @@ Unit & Integration tests for Version Control Branch Management APIs & Applicatio
 """
 import pytest
 
+from backend.tests.support.operations import create_branch_with_initialization
 from backend.api.modules.version_control.application.clean_initialization import (
     initialize_project_version_control,
 )
@@ -37,7 +38,7 @@ def test_branch_lifecycle(sync_db_session, seeded_project):
         description="A test feature branch",
         source_branch_public_id="main",
     )
-    new_b = create_branch(sync_db_session, seeded_project.id, req, user_id=seeded_project.owner_user_id)
+    new_b = create_branch_with_initialization(sync_db_session, seeded_project.id, req, user_id=seeded_project.owner_user_id)
     assert new_b.name == "feature/test-1"
     assert new_b.permissions.can_delete is True
 

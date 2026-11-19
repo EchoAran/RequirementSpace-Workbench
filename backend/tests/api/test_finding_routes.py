@@ -11,6 +11,7 @@ from sqlalchemy.pool import StaticPool
 if "LLM_CONFIG_ENCRYPTION_KEY" not in os.environ:
     os.environ["LLM_CONFIG_ENCRYPTION_KEY"] = "rK9PjN_wO2v5gVjHqX8zL1_pT5yW3xM8mU7bC4tN2zI="
 
+from backend.tests.support.operations import create_branch_with_initialization
 from backend.api.modules.version_control.application.branch_service import create_branch
 from backend.api.modules.version_control.application.clean_initialization import create_initial_workspace
 from backend.api.modules.version_control.schemas import BranchCreateRequest
@@ -98,7 +99,7 @@ async def client_with_auth(test_db):
         db_project_id = project.id
 
         def _seed_branch(s):
-            branch = create_branch(s, db_project_id, BranchCreateRequest(name="feature/finding"), user_id=user_id)
+            branch = create_branch_with_initialization(s, db_project_id, BranchCreateRequest(name="feature/finding"), user_id=user_id)
             ws = s.scalar(
                 select(BranchWorkspaceModel).where(BranchWorkspaceModel.branch_id == branch.id)
             )

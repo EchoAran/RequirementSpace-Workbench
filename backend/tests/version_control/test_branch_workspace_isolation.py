@@ -4,6 +4,7 @@ Integration test for BranchWorkspace Model Isolation across concurrent branches.
 import pytest
 from sqlalchemy import select
 
+from backend.tests.support.operations import create_branch_with_initialization
 from backend.api.modules.version_control.application.clean_initialization import (
     create_initial_workspace,
     finalize_initial_commit,
@@ -33,12 +34,12 @@ def test_branch_workspace_isolation(sync_db_session, seeded_project):
     sync_db_session.commit()
 
     # 2. 从 main 分支分别创建 Branch A 和 Branch B
-    branch_a_res = create_branch(
+    branch_a_res = create_branch_with_initialization(
         sync_db_session,
         seeded_project.id,
         BranchCreateRequest(name="feature/branch-a", source_branch_public_id="main"),
     )
-    branch_b_res = create_branch(
+    branch_b_res = create_branch_with_initialization(
         sync_db_session,
         seeded_project.id,
         BranchCreateRequest(name="feature/branch-b", source_branch_public_id="main"),
@@ -83,12 +84,12 @@ def test_user_requirements_workspace_isolation(sync_db_session, seeded_project):
     """验证分支工作区的 user_requirements 独立隔离，不互相污染。"""
     initialize_project_version_control(sync_db_session, seeded_project)
 
-    branch_a_res = create_branch(
+    branch_a_res = create_branch_with_initialization(
         sync_db_session,
         seeded_project.id,
         BranchCreateRequest(name="feature/req-a", source_branch_public_id="main"),
     )
-    branch_b_res = create_branch(
+    branch_b_res = create_branch_with_initialization(
         sync_db_session,
         seeded_project.id,
         BranchCreateRequest(name="feature/req-b", source_branch_public_id="main"),
@@ -116,7 +117,7 @@ def test_resolve_branch_fail_closed(sync_db_session, seeded_project):
     """验证当分支存在但 BranchWorkspace 缺失时，resolve_branch_context 严格抛出异常 (Fail-Closed)。"""
     initialize_project_version_control(sync_db_session, seeded_project)
 
-    branch_res = create_branch(
+    branch_res = create_branch_with_initialization(
         sync_db_session,
         seeded_project.id,
         BranchCreateRequest(name="feature/broken-ws", source_branch_public_id="main"),

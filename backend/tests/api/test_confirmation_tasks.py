@@ -3,6 +3,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
+from backend.tests.support.operations import create_branch_with_initialization
 from backend.tests.support.revision_client import SyncRevisionClient
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
@@ -105,7 +106,7 @@ async def test_confirmation_tasks_workflow(test_db):
 
         # Editor creates a writable feature branch; seed the actor into its workspace.
         def _seed(s):
-            branch = create_branch(s, project_id, BranchCreateRequest(name="feature/tasks"), user_id=editor_id)
+            branch = create_branch_with_initialization(s, project_id, BranchCreateRequest(name="feature/tasks"), user_id=editor_id)
             ws = s.scalar(
                 select(BranchWorkspaceModel).where(BranchWorkspaceModel.branch_id == branch.id)
             )

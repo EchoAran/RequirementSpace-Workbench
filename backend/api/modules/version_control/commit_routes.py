@@ -2,7 +2,7 @@
 Version Control Commit REST API Routes.
 提供提交创建（含 head compare-and-swap 409）、提交图分页查询与历史只读详情。
 """
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.application.errors import ApplicationError
@@ -161,6 +161,7 @@ async def get_commit_detail(
 
 @router.post("/{commit_ref}/revert", response_model=CommitDetailResponse, status_code=status.HTTP_201_CREATED)
 async def revert_commit(
+    http_request: Request,
     project_id: str,
     commit_ref: str,
     request: CommitRevertRequest | None = None,
@@ -169,8 +170,13 @@ async def revert_commit(
     owned_project: ProjectModel = Depends(require_project_member),
     session: AsyncSession = Depends(get_session),
 ):
-    """将指定分支的工作区与需求模型回滚到该提交快照，并生成一条新的 Revert 提交。"""
-    branch_ref = (request.branch_ref if request and request.branch_ref else None) or branch
+    """将指定分支的工作区与需求模型回滚到该提交快照，并生成一条新的 Revert 提交。
+
+    执行目标复用共同合同已解析的真实分支（正文优先、其次 query），授权与版本 CAS
+    都以同一目标为准，本入口不再自行解析。
+    """
+    operation = getattr(http_request.state, "operation", None)
+    branch_ref = getattr(operation, "branch_ref", None)
     if not branch_ref:
         raise HTTPException(status_code=400, detail="branch_required")
 

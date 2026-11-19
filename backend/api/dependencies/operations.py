@@ -22,6 +22,8 @@ from backend.application.errors import ApplicationError
 from backend.application.operations import (
     OperationReplay,
     OperationState,
+    apply_action_authorization,
+    register_action_authorizer,
     attach_operation,
     compute_request_hash,
     replay_if_recorded,
@@ -97,42 +99,6 @@ def _parse_idempotency_key(request: Request) -> str | None:
     return key
 
 
-_BRANCH_LIFECYCLE_PERMISSIONS = {
-    "branch.rename": (
-        "can_rename",
-        "Cannot rename protected main branch or branch owned by another user",
-    ),
-    "branch.delete": (
-        "can_delete",
-        "Cannot delete protected or default main branch, or branch owned by another user",
-    ),
-}
-
-
-async def _require_branch_action_permission(session, target, user_id, inputs, lifecycle) -> None:
-    """回放之前复查当前分支动作权限（项目 editor 不等于分支改名/删除权限）。
-
-    对象已消失时无法再评估分支级规则，保留项目级当前授权结果与稳定身份回放。
-    """
-    permission, denial = lifecycle
-    branch_ref = (inputs.get("path") or {}).get("branch_ref")
-    if branch_ref is None or target.project_db_id is None:
-        return
-    from backend.api.modules.version_control.public import resolve_branch_context
-
-    def _lookup(sync_session):
-        return resolve_branch_context(
-            sync_session, target.project_db_id, str(branch_ref), user_id
-        )
-
-    try:
-        branch, _workspace, permissions = await session.run_sync(_lookup)
-    except ValueError:
-        return
-    if branch is not None and not permissions.get(permission, False):
-        raise ApplicationError("branch_action_forbidden", 403, detail=denial)
-
-
 async def prepare_operation(
     request: Request,
     session: AsyncSession,
@@ -178,11 +144,8 @@ async def prepare_operation(
             operation.payload,
             operation.expected_model_revision,
         )
-        lifecycle = _BRANCH_LIFECYCLE_PERMISSIONS.get(action.operation_id)
-        if lifecycle is not None:
-            await _require_branch_action_permission(
-                session, target, user_id, inputs, lifecycle
-            )
+        # 与 prepare_application_operation 调用同一份当前授权，且在回放之前。
+        await apply_action_authorization(session, action.operation_id, target, user_id)
     else:
         operation.operation_id = f"{request.method.lower()}.{route_name}"
         if operation.idempotency_key is not None:

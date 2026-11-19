@@ -117,12 +117,15 @@ def _target(
     *,
     payload: Mapping[str, Any] | None = None,
     resources: Mapping[str, Any] | None = None,
+    identity: str | None = None,
 ) -> ActionTarget:
     return ActionTarget(
         project_public_id=project.public_id,
         project_db_id=project.id,
         payload=dict(payload or {}),
-        branch_public_id=branch.branch.public_id if branch is not None else None,
+        branch_public_id=(
+            branch.branch.public_id if branch is not None else identity
+        ),
         branch_ref=branch.branch.name if branch is not None else None,
         workspace_id=branch.workspace.id if branch is not None and branch.workspace else None,
         resources=tuple(
@@ -375,20 +378,24 @@ async def _resolve_named_branch(session, actor_user_id, inputs) -> ActionTarget:
     )
     branch_ref = (inputs.get("path") or {}).get("branch_ref")
     ref = "" if branch_ref is None else str(branch_ref)
+    normalized = _public_id(ref)
+    candidates = {ref}
+    if normalized is not None:
+        candidates.add(normalized)
     branch = (
         await session.execute(
             select(RequirementBranchModel).where(
                 RequirementBranchModel.project_id == access.project.id,
                 or_(
-                    RequirementBranchModel.name == ref,
-                    RequirementBranchModel.public_id == ref,
+                    RequirementBranchModel.name.in_(candidates),
+                    RequirementBranchModel.public_id.in_(candidates),
                 ),
             )
         )
     ).scalars().first()
-    identity = branch.public_id if branch is not None else _public_id(ref)
-    resources = {"branch": identity} if identity is not None else None
-    return _target(access.project, payload=_payload(inputs), resources=resources)
+    # 授权与回放共用同一规范身份；对象已消失时仅 public_id 形态可作为稳定身份。
+    identity = branch.public_id if branch is not None else normalized
+    return _target(access.project, payload=_payload(inputs), identity=identity)
 
 
 async def _resolve_commit_revert(session, actor_user_id, inputs) -> ActionTarget:

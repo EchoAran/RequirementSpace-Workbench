@@ -962,6 +962,29 @@ async def await_keyed_convergence(session, operation: OperationState) -> None:
         await asyncio.sleep(0.05)
 
 
+_ACTION_AUTHORIZERS: dict[str, object] = {}
+
+
+def register_action_authorizer(operation_id: str, authorizer) -> None:
+    """注册传输无关的动作当前授权实现（HTTP 与非 HTTP 共用同一份）。"""
+    _ACTION_AUTHORIZERS[operation_id] = authorizer
+
+
+_LIFECYCLE_ACTIONS = {"branch.rename", "branch.delete"}
+
+
+async def apply_action_authorization(session, operation_id, target, actor_user_id) -> None:
+    """在回放之前执行已注册的当前授权；未注册的动作保持原授权路径。"""
+    authorizer = _ACTION_AUTHORIZERS.get(operation_id)
+    if authorizer is None and operation_id in _LIFECYCLE_ACTIONS:
+        # 版本模块导入时注册其现行权限规则，确保非 HTTP 入口与 HTTP 使用同一实现。
+        from backend.api.modules.version_control import public as _version_public  # noqa: F401
+
+        authorizer = _ACTION_AUTHORIZERS.get(operation_id)
+    if authorizer is not None:
+        await authorizer(session, target, actor_user_id)
+
+
 async def prepare_application_operation(
     session,
     *,
@@ -1022,6 +1045,8 @@ async def prepare_application_operation(
     }
     inputs["payload"] = spec.business_payload(inputs)
     target = await spec.resolve(session, actor_user_id, inputs)
+    # 回放之前完成当前动作授权，与 HTTP 入口调用同一份实现。
+    await apply_action_authorization(session, spec.operation_id, target, actor_user_id)
 
     operation = OperationState(
         method="POST",

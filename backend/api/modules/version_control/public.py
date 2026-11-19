@@ -101,3 +101,61 @@ __all__ = [
     "serialize_workspace",
     "to_deterministic_json",
 ]
+
+
+async def authorize_branch_lifecycle(
+    session,
+    project_db_id: int,
+    branch_public_id: str,
+    user_id: int | None,
+    permission: str,
+) -> bool:
+    """按规范分支身份复用现有规则判定改名/删除权限（传输无关）。"""
+
+    def _run(sync_session):
+        branch, _workspace, permissions = resolve_branch_context(
+            sync_session, project_db_id, branch_public_id, user_id
+        )
+        return branch is not None and bool(permissions.get(permission, False))
+
+    return await session.run_sync(_run)
+
+
+def _register_lifecycle_authorizers() -> None:
+    """把版本模块的现行规则注册为共同动作授权（HTTP 与非 HTTP 同一实现）。"""
+    from backend.application.errors import ApplicationError
+    from backend.application.operations import register_action_authorizer
+
+    def _authorizer(permission: str, denial: str):
+        async def authorize(session, target, actor_user_id) -> None:
+            if target.branch_public_id is None or target.project_db_id is None:
+                return
+            allowed = await authorize_branch_lifecycle(
+                session,
+                target.project_db_id,
+                target.branch_public_id,
+                actor_user_id,
+                permission,
+            )
+            if not allowed:
+                raise ApplicationError("branch_action_forbidden", 403, detail=denial)
+
+        return authorize
+
+    register_action_authorizer(
+        "branch.rename",
+        _authorizer(
+            "can_rename",
+            "Cannot rename protected main branch or branch owned by another user",
+        ),
+    )
+    register_action_authorizer(
+        "branch.delete",
+        _authorizer(
+            "can_delete",
+            "Cannot delete protected or default main branch, or branch owned by another user",
+        ),
+    )
+
+
+_register_lifecycle_authorizers()

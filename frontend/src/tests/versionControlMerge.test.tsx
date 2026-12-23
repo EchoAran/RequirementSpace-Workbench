@@ -39,6 +39,7 @@ const mockPreview = {
   merge_base_public_id: 'base-1',
   source_head_public_id: 'src-1',
   target_head_public_id: 'tgt-1',
+  target_model_revision: 7,
   conflict_count: 1,
   conflicts: [mockConflict],
   auto_merged_summary: { total_changed: 1, total_auto_merged: 0, total_conflicts: 1 },
@@ -111,7 +112,9 @@ describe('ConflictResolutionView', () => {
         merge_base_public_id: 'base-1',
         source_head_public_id: 'src-1',
         target_head_public_id: 'tgt-1',
-      })
+      }),
+      'main',
+      7,
     );
     expect(onMerged).toHaveBeenCalled();
   });
@@ -171,7 +174,9 @@ describe('ConflictResolutionView', () => {
         merge_base_public_id: 'base-1',
         source_head_public_id: 'src-1',
         target_head_public_id: 'tgt-1',
-      })
+      }),
+      'main',
+      7,
     );
   });
 });

@@ -80,7 +80,14 @@ class PerceptionDraftConfirmer:
         )
 
         from backend.api.modules.decision_workflow.public import GenerativeDraftStore
+
         await GenerativeDraftStore.delete_draft(draft_id, owner_user_id, session)
+        # 对外结果使用项目 public_id：草稿载荷保存的是写库用的主键。
+        from backend.database.model import ProjectModel
+
+        result["project_id"] = await session.scalar(
+            select(ProjectModel.public_id).where(ProjectModel.id == draft["project_id"])
+        )
         return result
 
     async def _get_draft(

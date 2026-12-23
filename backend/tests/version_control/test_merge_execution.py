@@ -134,6 +134,8 @@ def _merge_payload(db, project, mr, resolutions=None):
         merge_base_public_id=preview.merge_base_public_id,
         source_head_public_id=preview.source_head_public_id,
         target_head_public_id=preview.target_head_public_id,
+        target_model_revision=preview.target_model_revision,
+        policy_revision=preview.policy_revision,
     )
 
 
@@ -227,8 +229,11 @@ def test_no_conflict_merge_executes_with_empty_resolutions(sync_db_session, merg
 
 
 def test_merge_blocked_for_member_and_unapproved(sync_db_session, merge_project):
-    """member 无合并权限；未审批 MR 被阻塞。"""
+    """independent_review 下 member 无合并权限；未审批 MR 被阻塞。"""
     project, feature, main = merge_project
+    project.merge_policy = "independent_review"
+    project.policy_revision = 2
+    sync_db_session.flush()
     _modify_feature_name(sync_db_session, feature, "changed")
     member = UserModel(id=52, email="member52@test.com", password_hash="h", role="user")
     sync_db_session.add(member)
@@ -447,6 +452,8 @@ def test_merge_rejects_stale_preview_source_head(sync_db_session, merge_project)
                 merge_base_public_id=preview.merge_base_public_id,
                 source_head_public_id=preview.source_head_public_id,
                 target_head_public_id=preview.target_head_public_id,
+                target_model_revision=preview.target_model_revision,
+                policy_revision=preview.policy_revision,
             ),
             user_id=project.owner_user_id,
         )
@@ -490,6 +497,8 @@ def test_merge_rejects_stale_preview_target_head(sync_db_session, merge_project)
                 merge_base_public_id=preview.merge_base_public_id,
                 source_head_public_id=preview.source_head_public_id,
                 target_head_public_id=preview.target_head_public_id,
+                target_model_revision=preview.target_model_revision,
+                policy_revision=preview.policy_revision,
             ),
             user_id=project.owner_user_id,
         )
@@ -669,6 +678,8 @@ def test_merge_rollback_on_internal_error(sync_db_session, merge_project, monkey
         merge_base_public_id=preview.merge_base_public_id,
         source_head_public_id=preview.source_head_public_id,
         target_head_public_id=preview.target_head_public_id,
+        target_model_revision=preview.target_model_revision,
+        policy_revision=preview.policy_revision,
     )
     with pytest.raises(RuntimeError, match="simulated merge failure"):
         perform_merge(
@@ -713,8 +724,9 @@ def test_merge_preserves_business_object_attributes_in_main(sync_db_session, mer
     attribute.description = "Order total"
     attribute.example = "123.45"
     attribute.confirmation_status = "confirmed"
+    # A06：没有匹配确认依据的状态在合并恢复时转回待确认。
     expected = (attribute.logical_uuid, attribute.name, attribute.data_type, attribute.description,
-                attribute.example, attribute.confirmation_status)
+                attribute.example, "needs_confirmation")
     added = BusinessObjectAttributeModel(workspace_id=source_ws.id, business_object_id=business_object.id,
                                          name="currency", data_type="string", example="CNY")
     db.add(added)

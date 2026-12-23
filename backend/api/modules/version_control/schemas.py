@@ -32,6 +32,7 @@ class BranchSummaryResponse(BaseModel):
     source_commit_public_id: str | None = None
     is_protected: bool = False
     is_default: bool = False
+    responsible_user_id: int | None = None
     status: str = "active"
     created_at: datetime
     updated_at: datetime
@@ -51,11 +52,19 @@ class BranchCreateRequest(BaseModel):
     description: str | None = Field(default=None, max_length=500)
     source_commit_public_id: str | None = None
     source_branch_public_id: str | None = None
+    # head/commit 复制已提交状态；workspace 复制源工作区当前内容并继承 HEAD，
+    # 未提交变化保留为新分支 dirty。workspace 模式必须同时给出源修订。
+    source_mode: Literal["head", "commit", "workspace"] | None = None
+    source_workspace_revision: int | None = Field(default=None, ge=1)
 
 
 class BranchUpdateRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=100)
     description: str | None = Field(default=None, max_length=500)
+
+
+class BranchResponsibleTransferRequest(BaseModel):
+    responsible_user_id: int = Field(gt=0)
 
 
 # ==========================================
@@ -66,6 +75,7 @@ class CommitCreateRequest(BaseModel):
     message: str = Field(min_length=1, max_length=2000)
     expected_head_commit_id: int | None = None
     expected_head_commit_public_id: str | None = None
+    expected_model_revision: int | None = Field(default=None, ge=1)
 
     @model_validator(mode="after")
     def _require_expected_head(self) -> "CommitCreateRequest":
@@ -124,12 +134,18 @@ class CommitListResponse(BaseModel):
 # ==========================================
 
 class DiffRefInfo(BaseModel):
+    """ReadRef 的三态读取结果：workspace、branch_head 或 commit。"""
+
     kind: str = "commit"  # commit | branch | workspace
+    read_kind: str | None = None  # commit | branch_head | workspace
     label: str = ""
     public_id: str | None = None
     branch_ref: str | None = None
     branch_name: str | None = None
     branch_is_protected: bool = False
+    workspace_id: int | None = None
+    model_revision: int | None = None
+    branch_head_public_id: str | None = None
 
 
 class TextDiffBlock(BaseModel):
@@ -210,6 +226,10 @@ class MergeReviewResponse(BaseModel):
     comment: str = ""
     status: str = "active"  # "active" | "stale"
     stale_reason: str | None = None
+    reviewed_source_head_id: int | None = None
+    reviewed_target_head_id: int | None = None
+    policy_revision: int | None = None
+    review_revision: int = 1
     created_at: datetime
     updated_at: datetime
 
@@ -267,6 +287,9 @@ class MergeRequestDetailResponse(MergeRequestSummaryResponse):
     merge_base_public_id: str | None = None
     merged_commit_id: int | None = None
     merged_commit_public_id: str | None = None
+    target_model_revision: int | None = None
+    policy: str = "owner_managed"
+    policy_revision: int = 1
     reviews: list[MergeReviewResponse] = Field(default_factory=list)
     comments: list[MergeCommentResponse] = Field(default_factory=list)
     can_approve: bool = False
@@ -310,6 +333,7 @@ class MergeRequestCreateRequest(BaseModel):
 class MergeReviewRequest(BaseModel):
     decision: str = "approved"
     comment: str | None = Field(default=None, max_length=2000)
+    expected_review_version: int | None = Field(default=None, ge=1)
 
 
 class MergeCommentCreateRequest(BaseModel):
@@ -352,10 +376,19 @@ class ConflictItemResponse(BaseModel):
 
 
 class MergePreviewResponse(BaseModel):
-    """MR 三方合并预览：可重建（每次按当前 heads 重算），列出待解决冲突与自动合并统计。"""
+    """MR 三方合并预览：可重建（每次按当前 heads 重算），列出待解决冲突与自动合并统计。
+
+    ``target_model_revision`` 是预览时目标分支工作区的当前修订：合入写入目标工作区，
+    客户端必须以它作为合入的前置修订，而不是当前查看分支的修订。
+    """
     merge_base_public_id: str | None = None
     source_head_public_id: str | None = None
     target_head_public_id: str | None = None
+    target_model_revision: int | None = None
+    policy: str = "owner_managed"
+    policy_revision: int = 1
+    source_workspace_dirty: bool = False
+    target_workspace_dirty: bool = False
     conflict_count: int = 0
     conflicts: list[ConflictItemResponse] = Field(default_factory=list)
     auto_merged_summary: dict[str, int] = Field(default_factory=dict)
@@ -378,6 +411,8 @@ class MergeRequestPayload(BaseModel):
     merge_base_public_id: str = Field(min_length=1)
     source_head_public_id: str = Field(min_length=1)
     target_head_public_id: str = Field(min_length=1)
+    target_model_revision: int = Field(ge=1)
+    policy_revision: int = Field(ge=1)
 
 
 class MergeResponse(BaseModel):
@@ -385,3 +420,31 @@ class MergeResponse(BaseModel):
     status: str
     merged_commit_public_id: str | None = None
     target_head_public_id: str | None = None
+    source_workspace_dirty: bool = False
+    inherited_confirmation_count: int = 0
+
+
+class MergePolicyResponse(BaseModel):
+    policy: str = "owner_managed"
+    policy_revision: int = 1
+
+
+class MergePolicyUpdateRequest(BaseModel):
+    policy: Literal["owner_managed", "independent_review"]
+    expected_policy_revision: int = Field(ge=1)
+
+
+class ApplyAndCommitRequest(BaseModel):
+    operations: list[dict[str, Any]] = Field(min_length=1)
+    message: str = Field(min_length=1, max_length=2000)
+    expected_head_commit_id: int | None = None
+    expected_head_commit_public_id: str | None = None
+    expected_model_revision: int | None = Field(default=None, ge=1)
+
+
+class ApplyAndCommitResponse(BaseModel):
+    commit: CommitDetailResponse
+    refs: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    affected: list[dict[str, Any]] = Field(default_factory=list)
+    links: list[dict[str, Any]] = Field(default_factory=list)
+    model_revision: int

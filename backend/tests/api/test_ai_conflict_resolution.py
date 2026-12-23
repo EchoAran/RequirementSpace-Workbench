@@ -78,6 +78,10 @@ async def test_ai_conflict_resolution_and_task_spawning(test_db):
         )
         session.add(project)
         await session.commit()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
+        await session.commit()
         # New-world invariant: every project owns a protected main branch and workspace.
         _, workspace = await session.run_sync(lambda sync_session: create_initial_workspace(sync_session, project))
         project_public_id = project.public_id

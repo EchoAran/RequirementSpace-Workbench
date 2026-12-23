@@ -36,6 +36,8 @@ class CandidateContext:
     strategy_label: str | None = None
     strategy_description: str | None = None
     strategy_instruction: str | None = None
+    # Immutable per-generation input materialized once before concurrent fan-out.
+    materialized_input: object | None = None
 
 
 @dataclass
@@ -97,6 +99,10 @@ class BaseGenerationChoiceAdapter(ABC):
     async def apply_candidate(self, payload: dict, session: AsyncSession, **kwargs) -> dict:
         """采纳时，将候选 payload 写入真实模型。"""
         ...
+
+    async def prepare_materialized_input(self, context: CandidateContext) -> object | None:
+        """Optionally load shared, immutable input once before concurrent candidates."""
+        return None
 
     def is_duplicate(
         self, candidate: GenerationCandidate, existing: list[GenerationCandidate]
@@ -173,4 +179,3 @@ def build_strategy_feedback(context: CandidateContext, task_label: str) -> str:
     feedback += f"\n当前任务：{task_label}。\n"
     feedback += "请在满足原始需求、项目上下文和输出格式约束的前提下，按上述策略生成本候选。"
     return feedback
-

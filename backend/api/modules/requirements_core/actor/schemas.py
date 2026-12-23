@@ -18,17 +18,20 @@ class ActorUpdateRequest(CamelModel):
 
 
 class ActorResponse(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+    model_config = ConfigDict(from_attributes=True, extra="allow")
 
     actor_id: int
     name: str
     description: str
     confirmation_status: str | None = None
+    updated_at: datetime | None = None
 
 
 # Generation Models
 class ActorGenerationDraftCreateRequest(BaseModel):
-    project_id: str
+    project_id: str | None = None
+    user_requirements: str | None = None
+    user_feedback: str | None = None
 
 
 class GeneratedActorPreview(CamelModel):
@@ -37,8 +40,8 @@ class GeneratedActorPreview(CamelModel):
 
 
 class ActorGenerationDraftResponse(CamelModel):
-    draft_id: str
-    project_id: str
+    draft_id: str | None = None
+    project_id: str | None = None
     actors: list[GeneratedActorPreview]
 
 

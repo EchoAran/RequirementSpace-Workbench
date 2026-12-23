@@ -3,9 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.dependencies.auth import get_current_user
 from backend.api.dependencies.project_access import (
-    require_project_admin,
     require_project_config_read_access,
-    require_project_config_write_access,
     require_project_member,
 )
 from backend.api.modules.project_configuration.application.content_locale_service import (
@@ -25,6 +23,7 @@ from backend.api.modules.project_configuration.schemas import (
     ProjectKnowledgeConfigUpdate,
     ProjectKnowledgeSummary,
 )
+from backend.application.errors import ApplicationError
 from backend.database.database import get_session
 from backend.database.model import ProjectModel, UserModel
 
@@ -67,26 +66,22 @@ async def update_project_configuration(
     request: ProjectConfigurationUpdate,
     user: UserModel = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
-    project: ProjectModel = Depends(require_project_config_write_access),
 ):
     """Update project configuration (requires owner/admin role)."""
     try:
-        if "content_locale" in request.model_fields_set:
-            changed = await content_locale_service.update(
-                project=project,
-                content_locale=request.content_locale,
-                session=session,
-            )
-            if changed:
-                await session.commit()
-
-        return await config_service.get_configuration(
-            project_id=project.id,
-            project_public_id=project.public_id,
-            content_locale=project.content_locale,
-            user_id=user.id,
-            session=session
+        from backend.api.modules.project_configuration.public import (
+            update_project_configuration_command,
         )
+
+        return await update_project_configuration_command(
+            session=session,
+            project_public_id=project_id,
+            user_id=user.id,
+            content_locale=request.content_locale,
+            update_content_locale="content_locale" in request.model_fields_set,
+        )
+    except ApplicationError:
+        raise
     except ValueError as exc:
         await session.rollback()
         raise HTTPException(status_code=400, detail=str(exc))
@@ -122,16 +117,21 @@ async def update_generation_strategy_config(
     request: GenerationStrategyConfigUpdate,
     user: UserModel = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
-    project: ProjectModel = Depends(require_project_admin),
 ):
     """Update generation strategy configuration (requires admin role)."""
     try:
-        return await strategy_service.save_for_project(
-            project_id=project.id,
-            user_id=user.id,
-            req=request,
-            session=session
+        from backend.api.modules.project_configuration.public import (
+            update_generation_strategies_command,
         )
+
+        return await update_generation_strategies_command(
+            session=session,
+            project_public_id=project_id,
+            user_id=user.id,
+            payload=request.model_dump(),
+        )
+    except ApplicationError:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
@@ -146,12 +146,20 @@ async def delete_generation_strategy_config(
     project_id: str,
     user: UserModel = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
-    project: ProjectModel = Depends(require_project_admin),
 ):
     """Reset generation strategy configuration back to default (requires admin role)."""
     try:
-        await strategy_service.delete_for_project(project.id, session)
-        return {"message": "generation_strategy_reset_to_default"}
+        from backend.api.modules.project_configuration.public import (
+            delete_generation_strategies_command,
+        )
+
+        return await delete_generation_strategies_command(
+            session=session,
+            project_public_id=project_id,
+            user_id=user.id,
+        )
+    except ApplicationError:
+        raise
     except Exception as exc:
         raise HTTPException(
             status_code=500,
@@ -165,16 +173,21 @@ async def update_project_knowledge_config(
     request: ProjectKnowledgeConfigUpdate,
     user: UserModel = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
-    project: ProjectModel = Depends(require_project_admin),
 ):
     """Update project-specific knowledge base toggle (requires admin role)."""
     try:
-        return await config_service.save_knowledge_config(
-            project_id=project.id,
+        from backend.api.modules.project_configuration.public import (
+            update_project_knowledge_config_command,
+        )
+
+        return await update_project_knowledge_config_command(
+            session=session,
+            project_public_id=project_id,
             user_id=user.id,
             enabled=request.enabled,
-            session=session
         )
+    except ApplicationError:
+        raise
     except Exception as exc:
         raise HTTPException(
             status_code=500,

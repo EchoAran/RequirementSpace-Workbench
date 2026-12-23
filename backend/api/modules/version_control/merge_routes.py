@@ -12,6 +12,10 @@ from backend.api.modules.version_control.application import (
     merge_execution,
     merge_service,
 )
+from backend.api.modules.version_control.application.merge_commands import (
+    create_merge_request_command,
+    merge_merge_request_command,
+)
 from backend.api.modules.version_control.application.errors import (
     HeadChangedError,
     MergeBlockedError,
@@ -56,24 +60,12 @@ async def create_merge_request(
     session: AsyncSession = Depends(get_session),
 ):
     try:
-        result = await session.run_sync(
-            lambda s: merge_service.create_merge_request(
-                db=s,
-                project_id=owned_project.id,
-                req=request,
-                user_id=user.id,
-            )
-        )
-        await record_vc_event(
+        return await create_merge_request_command(
             session=session,
             project_id=owned_project.id,
-            action_type="merge_request_created",
-            summary=f"创建 MR: {request.title}",
-            target_type="merge_request",
-            target_id=result.public_id,
+            req=request,
+            user_id=user.id,
         )
-        await session.commit()
-        return result
     except ValueError as e:
         await session.rollback()
         err = str(e)
@@ -378,32 +370,14 @@ async def perform_mr_merge(
     session: AsyncSession = Depends(get_session),
 ):
     """执行三方语义合并并创建 merge commit；合并前必须满足审批且无未解决冲突。"""
-    import time
-    started = time.perf_counter()
     try:
-        result = await session.run_sync(
-            lambda s: merge_execution.perform_merge(
-                db=s,
-                project_id=owned_project.id,
-                mr_ref=mr_ref,
-                req=request,
-                user_id=user.id,
-            )
-        )
-        await record_vc_event(
+        return await merge_merge_request_command(
             session=session,
             project_id=owned_project.id,
-            action_type="merge_request_merged",
-            summary=f"合并 MR: {mr_ref}",
-            target_type="merge_request",
-            target_id=mr_ref,
-            payload={
-                "duration_ms": int((time.perf_counter() - started) * 1000),
-                "resolution_count": len(request.resolutions or []),
-            },
+            mr_ref=mr_ref,
+            req=request,
+            user_id=user.id,
         )
-        await session.commit()
-        return result
     except MergeConflictError as e:
         await audit_vc_failure(
             project_id=owned_project.id,

@@ -34,6 +34,8 @@ READ_ONLY_DETAIL = (
 @dataclass(frozen=True)
 class NodeStatusResult:
     confirmation_status: str
+    decision_task_id: int | None = None
+    decision_task_ref: str | None = None
 
 
 @dataclass(frozen=True)
@@ -70,7 +72,11 @@ class NodeStatusCommands:
             session=session,
             workspace_id=workspace_id,
         )
-        return NodeStatusResult(confirmation_status=result["confirmation_status"])
+        return NodeStatusResult(
+            confirmation_status=result["confirmation_status"],
+            decision_task_id=result.get("decision_task_id"),
+            decision_task_ref=result.get("decision_task_ref"),
+        )
 
     async def batch_update_status(
         self,

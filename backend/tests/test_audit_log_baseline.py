@@ -73,15 +73,18 @@ async def test_audit_logs_baseline(test_db):
         project = ProjectModel(name="Proj", description="", owner_user_id=user_id, user_requirements="")
         session.add(project)
         await session.flush()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
         # New-world invariant: audit-log routes resolve the branch context.
         await session.run_sync(lambda s: create_initial_workspace(s, project))
 
         def _seed(s):
             branch = create_branch_with_initialization(s, project.id, BranchCreateRequest(name="feature/audit"), user_id=user_id)
             ws = s.scalar(select(BranchWorkspaceModel).where(BranchWorkspaceModel.branch_id == branch.id))
-            return ws.id
+            return ws.id, ws.model_revision
 
-        feature_ws_id = await session.run_sync(_seed)
+        feature_ws_id, feature_revision = await session.run_sync(_seed)
 
         actor = ActorModel(
             name="Actor 1", description="", project_id=project.id,
@@ -102,7 +105,11 @@ async def test_audit_logs_baseline(test_db):
         "node_id": actor_id,
         "confirmation_status": "needs_confirmation"
     }
-    res = client.patch(f"/api/projects/{project_public_id}/node-status?branch=feature/audit", json=payload)
+    res = client.patch(
+        f"/api/projects/{project_public_id}/node-status?branch=feature/audit",
+        json=payload,
+        headers={"X-Model-Revision": str(feature_revision)},
+    )
     assert res.status_code == 200
 
     # 2. Verify audit log is recorded and can be queried via API

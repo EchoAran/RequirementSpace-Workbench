@@ -264,6 +264,57 @@ class PreviewShadowConvergenceService:
             )
             draft = result.scalar_one_or_none()
             if draft:
+                requested_by = (draft.base_snapshot_json or {}).get(
+                    "_requested_by_user_id"
+                )
+                requested_connection_id = (draft.base_snapshot_json or {}).get(
+                    "_requested_by_connection_id"
+                )
+                if requested_by is not None:
+                    from backend.database.model import (
+                        OAuthConnectionModel,
+                        ProjectMemberModel,
+                        ProjectModel,
+                        UserModel,
+                    )
+
+                    requestor = await session.get(UserModel, requested_by)
+                    member = await session.scalar(
+                        select(ProjectMemberModel).where(
+                            ProjectMemberModel.project_id == draft.project_id,
+                            ProjectMemberModel.user_id == requested_by,
+                            ProjectMemberModel.status == "active",
+                        )
+                    )
+                    project_db = await session.get(ProjectModel, draft.project_id)
+                    role_allowed = (
+                        member is not None
+                        and member.role in ("owner", "admin", "editor")
+                    )
+                    is_owner = (
+                        project_db is not None
+                        and project_db.owner_user_id == requested_by
+                    )
+                    connection_allowed = True
+                    if requested_connection_id is not None:
+                        connection = await session.get(
+                            OAuthConnectionModel, requested_connection_id
+                        )
+                        connection_allowed = (
+                            connection is not None
+                            and connection.revoked_at is None
+                            and connection.user_id == requested_by
+                        )
+                    if (
+                        requestor is None
+                        or not requestor.is_active
+                        or (not role_allowed and not is_owner)
+                        or not connection_allowed
+                    ):
+                        draft.status = "failed"
+                        draft.error_message = "requestor_revoked"
+                        await session.commit()
+                        return
                 draft.status = "ready"
                 for field, value in artifacts.items():
                     setattr(draft, field, value)

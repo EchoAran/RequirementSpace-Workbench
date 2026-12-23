@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import i18n from 'i18next';
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { ActorNode, Choice, ChoiceGroup, Finding, RequirementSpaceIR, RequirementSlot, NodeStatus, ProjectMember } from '@/core/schema';
 import { selectSelectedObject, useWorkspaceStore } from '@/store/useWorkspaceStore';
 import { ChoiceGroupPanel } from '../right-panel/ChoiceGroupPanel';
@@ -12,6 +12,7 @@ import { SlotPanel } from '../right-panel/SlotPanel';
 import { StatusBadge } from './StatusBadge';
 import { ChevronLeft, ChevronRight, Plus, Trash2, UserCheck, AlertTriangle } from 'lucide-react';
 import { normalizeScopeStatus } from '@/core/selectors';
+import { getCollaborationTaskTitle } from '@/core/collaborationPresentation';
 import { useLocalStorageState } from '@/lib/useLocalStorageState';
 import { GherkinVisualRenderer, GherkinVisualEditor } from './GherkinVisualizer';
 import { useAuthStore } from '@/store/useAuthStore';
@@ -357,7 +358,7 @@ function ConfirmationStatusSection({
                 {historicalTasks.map((task: any) => (
                   <div key={task.id} className="border border-slate-150 rounded-xl p-3 bg-slate-50/30 text-xs space-y-2">
                     <div className="flex items-center justify-between">
-                      <span className="font-bold text-slate-700 truncate max-w-[150px]">{task.title}</span>
+                      <span className="font-bold text-slate-700 truncate max-w-[150px]">{getCollaborationTaskTitle(task, t)}</span>
                       <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full ${
                         task.status === 'done'
                           ? 'bg-emerald-50 text-emerald-600'
@@ -441,31 +442,144 @@ function ProjectObjectPanel() {
 function ActorObjectPanel({ selectedObject }: { selectedObject: any }) {
   const { t } = useTranslation();
   const updateActor = useWorkspaceStore((state) => state.updateActor);
+  const setEditDirty = useWorkspaceStore((state) => state.setEditDirty);
+  const currentModelRevision = useWorkspaceStore(
+    (state) => state.modelRevision,
+  );
   const [actorName, setActorName] = useState(selectedObject.actorName || '');
   const [actorDesc, setActorDesc] = useState(selectedObject.actorDescription || '');
+  const [openingUpdatedAt, setOpeningUpdatedAt] = useState<string | undefined>(
+    selectedObject.updatedAt,
+  );
+  const [openingModelRevision, setOpeningModelRevision] = useState<
+    number | null
+  >(currentModelRevision);
+  const [saving, setSaving] = useState(false);
+  const actorDraftRef = useRef({ name: actorName, description: actorDesc });
+  const actorFormRef = useRef<object>({});
+  const actorMountedRef = useRef(true);
+
+  useEffect(() => {
+    actorDraftRef.current = { name: actorName, description: actorDesc };
+  }, [actorName, actorDesc]);
+
+  useEffect(() => {
+    actorMountedRef.current = true;
+    return () => {
+      actorMountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     setActorName(selectedObject.actorName || '');
     setActorDesc(selectedObject.actorDescription || '');
+    setOpeningUpdatedAt(selectedObject.updatedAt);
+    setOpeningModelRevision(currentModelRevision);
     // 依赖稳定 ID：refreshWorkspace 替换对象身份时不得重置编辑中的草稿
   }, [selectedObject?.actorId]);
 
+  useEffect(() => {
+    if (currentModelRevision === null) return;
+    if (!selectedObject?.actorId) return;
+    if (selectedObject.updatedAt !== openingUpdatedAt) return;
+    const state = useWorkspaceStore.getState();
+    const basis = state.lastWriteBasis;
+    if (
+      !basis
+      || basis.modelRevision !== currentModelRevision
+      || basis.projectId !== state.ir?.projectId
+      || basis.branchRef !== state.branchRef
+      || basis.sessionVersion !== state.sessionVersion
+      || basis.beforeRevision !== openingModelRevision
+    ) return;
+    setOpeningModelRevision(currentModelRevision);
+  }, [
+    currentModelRevision,
+    selectedObject?.actorId,
+    selectedObject?.updatedAt,
+    openingUpdatedAt,
+  ]);
+
   const handleSave = async () => {
-    await updateActor(selectedObject.actorId, { 
-      actorName, 
-      actorDescription: actorDesc 
+    if (saving) return;
+    setSaving(true);
+    try {
+    const submitted = { name: actorName, description: actorDesc };
+    const saveContext = {
+      projectId: useWorkspaceStore.getState().ir?.projectId,
+      branchRef: useWorkspaceStore.getState().branchRef,
+      objectId: selectedObject.actorId,
+      formInstance: actorFormRef.current,
+    };
+    const confirmation = await updateActor(selectedObject.actorId, {
+      actorName,
+      actorDescription: actorDesc,
+      lastSeenUpdatedAt: openingUpdatedAt,
+      modelRevision: openingModelRevision,
     });
+    const saved = confirmation.ok;
+    const state = useWorkspaceStore.getState();
+    const sameForm = actorMountedRef.current
+      && actorFormRef.current === saveContext.formInstance
+      && state.ir?.projectId === saveContext.projectId
+      && state.branchRef === saveContext.branchRef
+      && state.selectedObject?.actorId === saveContext.objectId;
+    if (!sameForm) return;
+    if (saved) {
+      const shared = state.lastWriteBasis;
+      const sharedEligible = shared?.kind === "actor"
+        && shared.id === saveContext.objectId
+        && shared.projectId === saveContext.projectId
+        && shared.branchRef === saveContext.branchRef
+        && shared.sessionVersion === state.sessionVersion
+        && (shared.modelRevision ?? -1) >= (confirmation.basis?.modelRevision ?? -1);
+      const basis = sharedEligible ? shared : confirmation.basis;
+      if (
+        basis?.kind === "actor"
+        && basis.id === saveContext.objectId
+        && basis.projectId === saveContext.projectId
+        && basis.branchRef === saveContext.branchRef
+        && basis.sessionVersion === state.sessionVersion
+      ) {
+        setOpeningUpdatedAt(basis.updatedAt ?? openingUpdatedAt);
+        setOpeningModelRevision(basis.modelRevision);
+      }
+    }
+    const latest = actorDraftRef.current;
+    setEditDirty(
+      !saved || latest.name !== submitted.name || latest.description !== submitted.description,
+    );
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
     <PanelShell title={actorName} subtitle={t("rightPanel.actorSubtitle")}>
       <ConfirmationStatusSection nodeKind="actor" selectedObject={selectedObject} />
       <Section title={t("rightPanel.actorBaseAttrs")}>
-        <TextField label={t("rightPanel.actorName")} value={actorName} onChange={setActorName} />
-        <TextField label={t("rightPanel.actorDesc")} value={actorDesc} onChange={setActorDesc} multiline />
+        <TextField
+          label={t("rightPanel.actorName")}
+          value={actorName}
+          onChange={(value) => {
+            setActorName(value);
+            setEditDirty(true);
+          }}
+        />
+        <TextField
+          label={t("rightPanel.actorDesc")}
+          value={actorDesc}
+          onChange={(value) => {
+            setActorDesc(value);
+            setEditDirty(true);
+          }}
+          multiline
+        />
         <ActionRow>
-          <ActionButton onClick={() => void handleSave()}>{t("rightPanel.saveBtn")}</ActionButton>
-          <ActionButton variant="secondary" onClick={() => { setActorName(selectedObject.actorName || ''); setActorDesc(selectedObject.actorDescription || ''); }}>
+          <ActionButton onClick={() => void handleSave()} disabled={saving}>
+            {saving ? t('common.saving') : t("rightPanel.saveBtn")}
+          </ActionButton>
+          <ActionButton variant="secondary" onClick={() => { setActorName(selectedObject.actorName || ''); setActorDesc(selectedObject.actorDescription || ''); setEditDirty(false); }}>
             {t('rightPanel.resetBtn')}
           </ActionButton>
         </ActionRow>
@@ -481,6 +595,10 @@ function FeatureObjectPanel({ selectedObject }: { selectedObject: any }) {
   const activePage = useWorkspaceStore((state) => state.activePage);
   const updateFeature = useWorkspaceStore((state) => state.updateFeature);
   const updateScope = useWorkspaceStore((state) => state.updateScope);
+  const setEditDirty = useWorkspaceStore((state) => state.setEditDirty);
+  const currentModelRevision = useWorkspaceStore(
+    (state) => state.modelRevision,
+  );
   const setSelectedObject = useWorkspaceStore((state) => state.setSelectedObject);
   const actors = ir?.actors || [];
 
@@ -491,37 +609,153 @@ function FeatureObjectPanel({ selectedObject }: { selectedObject: any }) {
   }, [ir, selectedObject.id, selectedObject.featureId]);
 
   const feat = originalFeature || selectedObject;
-  const isRoot = feat.parentId === null;
 
-  const [featName, setFeatName] = useState(isRoot ? (ir?.projectName || feat.featureName || feat.title || '') : (feat.featureName || feat.title || ''));
-  const [featDesc, setFeatDesc] = useState(isRoot ? (ir?.projectDescription || feat.featureDescription || feat.description || '') : (feat.featureDescription || feat.description || ''));
+  const [featName, setFeatName] = useState(feat.featureName || feat.title || '');
+  const [featDesc, setFeatDesc] = useState(feat.featureDescription || feat.description || '');
   const [featScopeStatus, setFeatScopeStatus] = useState(normalizeScopeStatus(feat.scope?.scopeStatus || feat.scopeStatus));
   const [featScopeReason, setFeatScopeReason] = useState(feat.scope?.reason || feat.reason || '');
   const [selectedActorIds, setSelectedActorIds] = useState<number[]>(feat.actorIds || []);
+  const [openingUpdatedAt, setOpeningUpdatedAt] = useState<string | undefined>(
+    feat.updatedAt,
+  );
+  const [openingModelRevision, setOpeningModelRevision] = useState<
+    number | null
+  >(currentModelRevision);
+  const [saving, setSaving] = useState(false);
+  const featureDraftRef = useRef({
+    name: featName,
+    description: featDesc,
+    actorIds: selectedActorIds,
+    scopeStatus: featScopeStatus,
+    scopeReason: featScopeReason,
+  });
+  const featureFormRef = useRef<object>({});
+  const featureMountedRef = useRef(true);
+
+  useEffect(() => {
+    featureDraftRef.current = {
+      name: featName,
+      description: featDesc,
+      actorIds: selectedActorIds,
+      scopeStatus: featScopeStatus,
+      scopeReason: featScopeReason,
+    };
+  }, [featName, featDesc, selectedActorIds, featScopeStatus, featScopeReason]);
+
+  useEffect(() => {
+    featureMountedRef.current = true;
+    return () => {
+      featureMountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     const f = originalFeature || selectedObject;
-    const isRootNode = f.parentId === null;
-    setFeatName(isRootNode ? (ir?.projectName || f.featureName || f.title || '') : (f.featureName || f.title || ''));
-    setFeatDesc(isRootNode ? (ir?.projectDescription || f.featureDescription || f.description || '') : (f.featureDescription || f.description || ''));
+    setFeatName(f.featureName || f.title || '');
+    setFeatDesc(f.featureDescription || f.description || '');
     setFeatScopeStatus(normalizeScopeStatus(f.scope?.scopeStatus || f.scopeStatus));
     setFeatScopeReason(f.scope?.reason || f.reason || '');
     setSelectedActorIds(f.actorIds || []);
-  }, [selectedObject, originalFeature, ir]);
+    setOpeningUpdatedAt(f.updatedAt);
+    setOpeningModelRevision(currentModelRevision);
+    setEditDirty(false);
+    // Only a different featureId resets the draft; refresh may replace id with null.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedObject?.featureId]);
+
+  useEffect(() => {
+    if (currentModelRevision === null) return;
+    if (!selectedObject?.featureId) return;
+    if (selectedObject.updatedAt !== openingUpdatedAt) return;
+    const state = useWorkspaceStore.getState();
+    const basis = state.lastWriteBasis;
+    if (
+      !basis
+      || basis.modelRevision !== currentModelRevision
+      || basis.projectId !== state.ir?.projectId
+      || basis.branchRef !== state.branchRef
+      || basis.sessionVersion !== state.sessionVersion
+      || basis.beforeRevision !== openingModelRevision
+    ) return;
+    setOpeningModelRevision(currentModelRevision);
+  }, [
+    currentModelRevision,
+    selectedObject?.featureId,
+    selectedObject?.updatedAt,
+    openingUpdatedAt,
+  ]);
 
   const handleSave = async () => {
+    if (saving) return;
     const fId = selectedObject.featureId || feat.featureId || parseInt(selectedObject.id, 10);
     if (isNaN(fId)) return;
-    await updateFeature(fId, { 
-      featureName: featName, 
+    setSaving(true);
+    try {
+    const submitted = {
+      name: featName,
+      description: featDesc,
+      actorIds: selectedActorIds,
+      scopeStatus: featScopeStatus,
+      scopeReason: featScopeReason,
+    };
+    const saveContext = {
+      projectId: useWorkspaceStore.getState().ir?.projectId,
+      branchRef: useWorkspaceStore.getState().branchRef,
+      objectId: fId,
+      formInstance: featureFormRef.current,
+    };
+    const confirmation = await updateFeature(fId, {
+      featureName: featName,
       featureDescription: featDesc,
-      actorIds: selectedActorIds
+      actorIds: selectedActorIds,
+      lastSeenUpdatedAt: openingUpdatedAt,
+      modelRevision: openingModelRevision,
     });
-    if (activePage === '/scope') {
+    const saved = confirmation.ok;
+    if (saved && activePage === '/scope') {
       await updateScope(fId, {
         scopeStatus: featScopeStatus as any,
         reason: featScopeReason
       });
+    }
+    const state = useWorkspaceStore.getState();
+    const sameForm = featureMountedRef.current
+      && featureFormRef.current === saveContext.formInstance
+      && state.ir?.projectId === saveContext.projectId
+      && state.branchRef === saveContext.branchRef
+      && state.selectedObject?.featureId === saveContext.objectId;
+    if (!sameForm) return;
+    if (saved) {
+      const shared = state.lastWriteBasis;
+      const sharedEligible = shared?.kind === "feature"
+        && shared.id === saveContext.objectId
+        && shared.projectId === saveContext.projectId
+        && shared.branchRef === saveContext.branchRef
+        && shared.sessionVersion === state.sessionVersion
+        && (shared.modelRevision ?? -1) >= (confirmation.basis?.modelRevision ?? -1);
+      const basis = sharedEligible ? shared : confirmation.basis;
+      if (
+        basis?.kind === "feature"
+        && basis.id === saveContext.objectId
+        && basis.projectId === saveContext.projectId
+        && basis.branchRef === saveContext.branchRef
+        && basis.sessionVersion === state.sessionVersion
+      ) {
+        setOpeningUpdatedAt(basis.updatedAt ?? openingUpdatedAt);
+        setOpeningModelRevision(basis.modelRevision);
+      }
+    }
+    const latest = featureDraftRef.current;
+    setEditDirty(
+      !saved
+      || latest.name !== submitted.name
+      || latest.description !== submitted.description
+      || JSON.stringify(latest.actorIds) !== JSON.stringify(submitted.actorIds)
+      || latest.scopeStatus !== submitted.scopeStatus
+      || latest.scopeReason !== submitted.scopeReason,
+    );
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -549,9 +783,20 @@ function FeatureObjectPanel({ selectedObject }: { selectedObject: any }) {
               { value: 'postponed', label: t('rightPanel.scopeOptionsPostponed') },
               { value: 'exclude', label: t('rightPanel.scopeOptionsExclude') }
             ]} 
-            onChange={(val) => setFeatScopeStatus(normalizeScopeStatus(val))} 
+            onChange={(val) => {
+              setFeatScopeStatus(normalizeScopeStatus(val));
+              setEditDirty(true);
+            }}
           />
-          <TextField label={t("rightPanel.featScopeReasonLabel")} value={featScopeReason} onChange={setFeatScopeReason} multiline />
+          <TextField
+            label={t("rightPanel.featScopeReasonLabel")}
+            value={featScopeReason}
+            onChange={(value) => {
+              setFeatScopeReason(value);
+              setEditDirty(true);
+            }}
+            multiline
+          />
         </Section>
       )}
 
@@ -620,18 +865,35 @@ function FeatureObjectPanel({ selectedObject }: { selectedObject: any }) {
 
       <ConfirmationStatusSection nodeKind="feature" selectedObject={selectedObject} />
       <Section title={t('rightPanel.featureBaseAttrs')}>
-        <TextField label={t("rightPanel.featureNameLabel")} value={featName} onChange={setFeatName} />
-        <TextField label={t("rightPanel.descriptionLabel")} value={featDesc} onChange={setFeatDesc} multiline />
+        <TextField
+          label={t("rightPanel.featureNameLabel")}
+          value={featName}
+          onChange={(value) => {
+            setFeatName(value);
+            setEditDirty(true);
+          }}
+        />
+        <TextField
+          label={t("rightPanel.descriptionLabel")}
+          value={featDesc}
+          onChange={(value) => {
+            setFeatDesc(value);
+            setEditDirty(true);
+          }}
+          multiline
+        />
         <ActionRow>
-          <ActionButton onClick={() => void handleSave()}>{t("rightPanel.saveAttrChanges")}</ActionButton>
+          <ActionButton onClick={() => void handleSave()} disabled={saving}>
+            {saving ? t('common.saving') : t("rightPanel.saveAttrChanges")}
+          </ActionButton>
           <ActionButton variant="secondary" onClick={() => { 
             const f = originalFeature || selectedObject;
-            const isRootNode = f.parentId === null;
-            setFeatName(isRootNode ? (ir?.projectName || f.featureName || '') : (f.featureName || '')); 
-            setFeatDesc(isRootNode ? (ir?.projectDescription || f.featureDescription || '') : (f.featureDescription || '')); 
+            setFeatName(f.featureName || '');
+            setFeatDesc(f.featureDescription || '');
             setFeatScopeStatus(normalizeScopeStatus(f.scope?.scopeStatus));
             setFeatScopeReason(f.scope?.reason || '');
             setSelectedActorIds(f.actorIds || []);
+            setEditDirty(false);
           }}>
             {t('rightPanel.resetBtn')}
           </ActionButton>
@@ -648,7 +910,7 @@ function FeatureObjectPanel({ selectedObject }: { selectedObject: any }) {
                 onClick={() => setSelectedObject(parentCap)}
                 className="text-xs text-indigo-600 hover:text-indigo-800 font-semibold bg-indigo-50/50 border border-indigo-100/60 rounded-lg px-2.5 py-1.5 transition-all text-left w-full truncate"
               >
-              {parentCap.parentId === null ? (ir?.projectName || parentCap.featureName) : parentCap.featureName}
+              {parentCap.featureName}
               </button>
             ) : (
               <span className="text-xs text-slate-400 italic">{t('rightPanel.noParentRootFeature')}</span>
@@ -697,6 +959,7 @@ function FeatureObjectPanel({ selectedObject }: { selectedObject: any }) {
                       } else {
                         setSelectedActorIds(selectedActorIds.filter((id) => id !== actor.actorId));
                       }
+                      setEditDirty(true);
                     }}
                   />
                 <span>{actor.actorName}</span>
@@ -1276,13 +1539,62 @@ function ACObjectPanel({ selectedObject, ir }: { selectedObject: any; ir: any })
   const { t } = useTranslation();
   const updateAcceptanceCriterion = useWorkspaceStore((state) => state.updateAcceptanceCriterion);
   const setSelectedObject = useWorkspaceStore((state) => state.setSelectedObject);
+  const currentModelRevision = useWorkspaceStore(
+    (state) => state.modelRevision,
+  );
+  const currentBranchRef = useWorkspaceStore((state) => state.branchRef);
+  const setEditDirty = useWorkspaceStore((state) => state.setEditDirty);
   const [acContent, setAcContent] = useState(selectedObject.criterionContent || '');
   const [activeTab, setActiveTab] = useState<'visual' | 'raw'>('visual');
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  // 保留进入该验收标准时的乐观锁依据，外部活动刷新不能把它改成最新值。
+  const lastSeenRef = useRef(selectedObject.updatedAt);
+  const openingUpdatedAtRef = useRef(selectedObject.updatedAt);
+  const openingModelRevisionRef = useRef<number | null>(currentModelRevision);
+  const openingProjectIdRef = useRef<string>(ir?.projectId ?? '');
+  const openingBranchRef = useRef<string>(currentBranchRef);
+  const dirtyOwner = `right-ac:${selectedObject.criterionId}`;
+  const savedAcContent = selectedObject.criterionContent || '';
+
+  useEffect(() => {
+    setEditDirty(acContent.trim() !== savedAcContent.trim(), dirtyOwner);
+  }, [acContent, savedAcContent, dirtyOwner, setEditDirty]);
+
+  useEffect(() => () => setEditDirty(false, dirtyOwner), [dirtyOwner, setEditDirty]);
 
   useEffect(() => {
     setAcContent(selectedObject.criterionContent || '');
+    setSaveError(null);
+    lastSeenRef.current = selectedObject.updatedAt;
+    openingUpdatedAtRef.current = selectedObject.updatedAt;
+    openingModelRevisionRef.current = currentModelRevision;
+    openingProjectIdRef.current = ir?.projectId ?? '';
+    openingBranchRef.current = currentBranchRef;
     // 依赖稳定 ID：refreshWorkspace 替换对象身份时不得重置编辑中的草稿
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedObject?.criterionId]);
+
+  useEffect(() => {
+    if (currentModelRevision === null) return;
+    if (!selectedObject?.criterionId) return;
+    if (selectedObject.updatedAt !== openingUpdatedAtRef.current) return;
+    const state = useWorkspaceStore.getState();
+    const basis = state.lastWriteBasis;
+    if (
+      !basis
+      || basis.modelRevision !== currentModelRevision
+      || basis.projectId !== openingProjectIdRef.current
+      || basis.branchRef !== openingBranchRef.current
+      || basis.sessionVersion !== state.sessionVersion
+      || basis.beforeRevision !== openingModelRevisionRef.current
+    ) return;
+    openingModelRevisionRef.current = currentModelRevision;
+  }, [
+    currentModelRevision,
+    selectedObject?.criterionId,
+    selectedObject?.updatedAt,
+  ]);
 
   const parent = useMemo(() => {
     for (const f of ir.features || []) {
@@ -1296,8 +1608,52 @@ function ACObjectPanel({ selectedObject, ir }: { selectedObject: any; ir: any })
   }, [ir, selectedObject.criterionId]);
 
   const handleSave = async () => {
-    if (!parent) return;
-    await updateAcceptanceCriterion(parent.featureId, parent.scenarioId, selectedObject.criterionId, acContent);
+    if (!parent || saving) return;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const confirmation = await updateAcceptanceCriterion(
+        parent.featureId,
+        parent.scenarioId,
+        selectedObject.criterionId,
+        acContent,
+        {
+          projectId: openingProjectIdRef.current,
+          branchRef: openingBranchRef.current,
+          lastSeenUpdatedAt: lastSeenRef.current,
+          modelRevision: openingModelRevisionRef.current,
+        },
+      );
+      if (!confirmation.ok) {
+        const errorKey = useWorkspaceStore.getState().error;
+        setSaveError(t(errorKey === 'store.ac.parallelConflict' ? 'store.ac.parallelConflict' : 'store.ac.updateFailed'));
+        return;
+      }
+      const state = useWorkspaceStore.getState();
+      if (state.selectedObject?.criterionId !== selectedObject.criterionId) return;
+      const shared = state.lastWriteBasis;
+      const sharedEligible = shared?.kind === "acceptance_criterion"
+        && shared.id === selectedObject.criterionId
+        && shared.projectId === openingProjectIdRef.current
+        && shared.branchRef === openingBranchRef.current
+        && shared.sessionVersion === state.sessionVersion
+        && (shared.modelRevision ?? -1) >= (confirmation.basis?.modelRevision ?? -1);
+      const basis = sharedEligible ? shared : confirmation.basis;
+      if (
+        basis?.kind === "acceptance_criterion"
+        && basis.id === selectedObject.criterionId
+        && basis.projectId === openingProjectIdRef.current
+        && basis.branchRef === openingBranchRef.current
+        && basis.sessionVersion === state.sessionVersion
+      ) {
+        openingUpdatedAtRef.current = basis.updatedAt ?? openingUpdatedAtRef.current;
+        lastSeenRef.current = basis.updatedAt ?? lastSeenRef.current;
+        openingModelRevisionRef.current = basis.modelRevision;
+      }
+      setSaveError(null);
+    } finally {
+      setSaving(false);
+    }
   };
 
   // AC 无名称字段：截取正文首行作为面板标题，为空时回退「类型 #ID」
@@ -1354,6 +1710,11 @@ function ACObjectPanel({ selectedObject, ir }: { selectedObject: any; ir: any })
           />
         )}
         
+        {saveError && (
+          <div role="alert" className="text-[10px] font-bold text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2 mb-3">
+            {saveError}
+          </div>
+        )}
         {parent ? (
           <ActionRow>
             <ActionButton onClick={() => void handleSave()}>{t("rightPanel.saveBtn")}</ActionButton>
@@ -1391,14 +1752,12 @@ function RuleObjectPanel({ selectedObject, ir }: { selectedObject: any; ir: any 
   const [title, setTitle] = useState(rule.title || '');
   const [statement, setStatement] = useState(rule.statement || '');
   const [parentId, setParentId] = useState(rule.parentRuleId ? String(rule.parentRuleId) : '');
-  const [status, setStatus] = useState(rule.confirmationStatus || 'needs_confirmation');
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     setTitle(rule.title || '');
     setStatement(rule.statement || '');
     setParentId(rule.parentRuleId ? String(rule.parentRuleId) : '');
-    setStatus(rule.confirmationStatus || 'needs_confirmation');
   }, [rule.id, rule.updatedAt]);
 
   // 父规则候选排除自身及全部后代（防环）
@@ -1429,7 +1788,6 @@ function RuleObjectPanel({ selectedObject, ir }: { selectedObject: any; ir: any 
         title: title.trim(),
         statement: statement.trim(),
         parentRuleId: parentId ? Number(parentId) : null,
-        confirmationStatus: status,
       });
     } finally {
       setSaving(false);
@@ -1455,15 +1813,15 @@ function RuleObjectPanel({ selectedObject, ir }: { selectedObject: any; ir: any 
             options={[{ value: '', label: t('how.domainRules.noParentRule') }, ...parentOptions]}
           />
         )}
-        <SelectField
-          label={t("rightPanel.confirmStatusTitle")}
-          value={status}
-          onChange={setStatus}
-          options={[
-            { value: 'needs_confirmation', label: t('nodeStatus.needs_confirmation') },
-            { value: 'confirmed', label: t('nodeStatus.confirmed') },
-          ]}
-        />
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-bold text-slate-700">{t("rightPanel.confirmStatusTitle")}</span>
+          <div className="flex items-center gap-2">
+            <StatusBadge status={rule.confirmationStatus || 'needs_confirmation'} />
+            <span className="text-[10px] text-slate-400">
+              {t('how.canvas.statusActionHint', '该对象暂无独立的确认动作')}
+            </span>
+          </div>
+        </div>
         <ActionRow>
           <ActionButton onClick={() => void handleSave()} disabled={saving || !title.trim() || !statement.trim()}>
             {saving ? t('common.saving') : t("rightPanel.saveBtn")}
@@ -1472,7 +1830,6 @@ function RuleObjectPanel({ selectedObject, ir }: { selectedObject: any; ir: any 
             setTitle(rule.title || '');
             setStatement(rule.statement || '');
             setParentId(rule.parentRuleId ? String(rule.parentRuleId) : '');
-            setStatus(rule.confirmationStatus || 'needs_confirmation');
           }}>
             {t('rightPanel.resetBtn')}
           </ActionButton>
@@ -1669,7 +2026,19 @@ export function RightObjectPanel() {
 
       {/* Actual Panel Content */}
       <div className="w-full h-full overflow-hidden bg-white">
-        <PanelErrorBoundary key={selectedObject?.id || selectedObject?.scenarioId || selectedObject?.criterionId || 'empty'}>
+        <PanelErrorBoundary
+          key={
+            selectedObject?.actorId ??
+            selectedObject?.featureId ??
+            selectedObject?.scenarioId ??
+            selectedObject?.criterionId ??
+            selectedObject?.businessObjectId ??
+            selectedObject?.flowId ??
+            selectedObject?.stepId ??
+            selectedObject?.id ??
+            'empty'
+          }
+        >
           {renderContent()}
         </PanelErrorBoundary>
       </div>

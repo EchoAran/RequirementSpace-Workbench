@@ -188,6 +188,44 @@ class PerceptionJobService:
         *,
         clear_result: bool,
     ) -> None:
+        import uuid
+
+        from backend.core.actor_context import get_current_actor
+
+        actor = get_current_actor()
+        job.triggered_by_user_id = (
+            actor.user_id if actor.actor_type == "user" else None
+        )
+        basis = await self._capture_input_basis(
+            session=session,
+            project_id=job.project_id,
+            workspace_id=job.workspace_id,
+            context_hash=job.context_hash,
+        )
+        delegated_connection_id = session.info.get("delegated_connection_id")
+        if delegated_connection_id is not None:
+            basis["_requested_by_connection_id"] = delegated_connection_id
+        previous_execution_ref = (job.input_basis_json or {}).get(
+            "_execution_ref"
+        )
+        execution_ref = (
+            session.info.get("perception_execution_ref") or uuid.uuid4().hex
+        )
+        superseded = list(
+            (job.input_basis_json or {}).get("_superseded_execution_refs") or []
+        )
+        if (
+            previous_execution_ref
+            and previous_execution_ref != execution_ref
+            and previous_execution_ref not in superseded
+        ):
+            superseded.append(previous_execution_ref)
+        if superseded:
+            basis["_superseded_execution_refs"] = superseded
+        run_token = uuid.uuid4().hex
+        basis["_execution_ref"] = execution_ref
+        basis["_run_token"] = run_token
+        job.input_basis_json = basis
         job.status = PerceptionJobStatus.RUNNING.value
         if clear_result:
             job.result_slot_payload = None
@@ -197,7 +235,82 @@ class PerceptionJobService:
             background_tasks=background_tasks,
             session=session,
             job_id=job.id,
+            run_token=run_token,
         )
+
+    @staticmethod
+    async def _capture_input_basis(
+        *,
+        session,
+        project_id: int,
+        workspace_id: int,
+        context_hash: str,
+    ) -> dict:
+        from datetime import datetime
+
+        from sqlalchemy import select
+
+        from backend.database.model import (
+            BEIJING_TZ,
+            BranchWorkspaceModel,
+            KnowledgeDocumentModel,
+            ProjectModel,
+            RequirementBranchModel,
+        )
+
+        row = (
+            await session.execute(
+                select(
+                    RequirementBranchModel.public_id,
+                    BranchWorkspaceModel.model_revision,
+                )
+                .join(
+                    BranchWorkspaceModel,
+                    BranchWorkspaceModel.branch_id == RequirementBranchModel.id,
+                )
+                .where(BranchWorkspaceModel.id == workspace_id)
+            )
+        ).first()
+        project_public_id = await session.scalar(
+            select(ProjectModel.public_id).where(ProjectModel.id == project_id)
+        )
+        documents = (
+            await session.execute(
+                select(KnowledgeDocumentModel)
+                .where(
+                    KnowledgeDocumentModel.project_id == project_id,
+                    KnowledgeDocumentModel.status == "ready",
+                )
+                .order_by(KnowledgeDocumentModel.id)
+            )
+        ).scalars().all()
+        branch_ref = row[0] if row else None
+        model_revision = row[1] if row else None
+        return {
+            "projectId": project_public_id,
+            "_read_ref": (
+                {
+                    "kind": "workspace",
+                    "read_kind": "workspace",
+                    "branch_ref": branch_ref,
+                    "model_revision": model_revision,
+                }
+                if branch_ref
+                else None
+            ),
+            "_model_revision": model_revision,
+            "_knowledge_refs": [
+                {
+                    "documentId": document.public_id,
+                    "fileName": document.original_filename,
+                    "sha256": document.sha256,
+                    "status": document.status,
+                }
+                for document in documents
+            ],
+            "inputHash": context_hash,
+            "_captured_at": datetime.now(BEIJING_TZ).isoformat(),
+        }
 
     async def _create_perception_job(
         self,
@@ -212,10 +325,31 @@ class PerceptionJobService:
         background_tasks: BackgroundTaskScheduler | None,
         workspace_id: int,
     ):
+        import uuid
+
+        from backend.core.actor_context import get_current_actor
         from backend.database.model import PerceptionJobModel
 
+        actor = get_current_actor()
+        triggered_by_user_id = actor.user_id if actor.actor_type == "user" else None
         try:
             async with session.begin_nested():
+                input_basis = await self._capture_input_basis(
+                    session=session,
+                    project_id=project_id,
+                    workspace_id=workspace_id,
+                    context_hash=context_hash,
+                )
+                delegated_connection_id = session.info.get(
+                    "delegated_connection_id"
+                )
+                if delegated_connection_id is not None:
+                    input_basis["_requested_by_connection_id"] = (
+                        delegated_connection_id
+                    )
+                execution_ref = session.info.get("perception_execution_ref") or uuid.uuid4().hex
+                input_basis["_execution_ref"] = execution_ref
+                input_basis["_run_token"] = uuid.uuid4().hex
                 job = PerceptionJobModel(
                     project_id=project_id,
                     workspace_id=workspace_id,
@@ -224,6 +358,8 @@ class PerceptionJobService:
                     target_type=target_type,
                     target_id=target_id,
                     context_hash=context_hash,
+                    triggered_by_user_id=triggered_by_user_id,
+                    input_basis_json=input_basis,
                     status=(
                         PerceptionJobStatus.RUNNING.value
                         if background_tasks is not None
@@ -299,6 +435,7 @@ class PerceptionJobService:
                 background_tasks=background_tasks,
                 session=session,
                 job_id=job.id,
+                run_token=(job.input_basis_json or {}).get("_run_token"),
             )
         return self._build_running_suggestion(job)
 
@@ -404,15 +541,19 @@ class PerceptionJobService:
         background_tasks: BackgroundTaskScheduler,
         session,
         job_id: int,
+        run_token: str | None = None,
     ) -> None:
-        await self.executor._schedule_perception_job(background_tasks, session, job_id)
+        await self.executor._schedule_perception_job(
+            background_tasks, session, job_id, run_token
+        )
 
     async def run_perception_job(
         self,
         job_id: int,
         llm_context=None,
+        run_token: str | None = None,
     ) -> None:
-        await self.executor.run_perception_job(job_id, llm_context)
+        await self.executor.run_perception_job(job_id, llm_context, run_token)
 
     def _build_context_hash(
         self,
@@ -440,6 +581,52 @@ class PerceptionJobService:
             stage,
             session,
             workspace_id=workspace_id,
+        )
+
+    async def _load_latest_stage_job(
+        self,
+        project_id: int,
+        stage: str,
+        session,
+        workspace_id: int,
+    ):
+        return await self.executor._load_latest_stage_job(
+            project_id,
+            stage,
+            session,
+            workspace_id=workspace_id,
+        )
+
+    async def _load_execution_job(
+        self,
+        project_id: int,
+        stage: str,
+        session,
+        workspace_id: int,
+        execution_ref: str,
+    ):
+        return await self.executor._load_execution_job(
+            project_id,
+            stage,
+            session,
+            workspace_id,
+            execution_ref,
+        )
+
+    async def _execution_invalidated(
+        self,
+        project_id: int,
+        stage: str,
+        session,
+        workspace_id: int,
+        execution_ref: str,
+    ) -> bool:
+        return await self.executor._execution_invalidated(
+            project_id,
+            stage,
+            session,
+            workspace_id,
+            execution_ref,
         )
 
     async def _mark_stale_jobs(

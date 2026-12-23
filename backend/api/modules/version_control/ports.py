@@ -105,6 +105,8 @@ class ScopeState(BaseModel):
     status: str = Field(default="")
     positive_summary: str | None = None
     negative_summary: str | None = None
+    positive_picture: str | None = None
+    negative_picture: str | None = None
     reason: str = Field(default="")
     kano_category: str | None = None
     kano_category_name: str | None = None

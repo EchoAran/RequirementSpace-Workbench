@@ -236,6 +236,9 @@ class NextSuggestionService:
         stage = self._normalize_stage(stage)
         await self._ensure_project_exists(project_id, session)
         pub_id = public_project_id or str(project_id)
+        import uuid
+
+        session.info["perception_execution_ref"] = uuid.uuid4().hex
 
         if not await self._is_stage_visible(stage, session, workspace_id=workspace_id):
             return {
@@ -257,6 +260,7 @@ class NextSuggestionService:
             session=session,
             workspace_id=workspace_id,
         )
+        await session.flush()
 
         return await self.get_next_suggestion(
             project_id=project_id,
@@ -267,6 +271,105 @@ class NextSuggestionService:
             include_perception=True,
             workspace_id=workspace_id,
         )
+
+    async def get_rediagnose_status(
+        self,
+        project_id: int,
+        stage: str,
+        session,
+        workspace_id: int,
+        public_project_id: str | None = None,
+        execution_ref: str | None = None,
+    ) -> dict:
+        """只读重诊断状态；不启动任务、不调用模型、不写 slot。"""
+        stage = self._normalize_stage(stage)
+        await self._ensure_project_exists(project_id, session)
+        pub_id = public_project_id or str(project_id)
+        if not await self._is_stage_visible(stage, session, workspace_id=workspace_id):
+            return {
+                "project_id": pub_id,
+                "stage": stage,
+                "suggestion": self._build_locked_stage_suggestion(
+                    project_id=project_id,
+                    stage=stage,
+                    public_project_id=pub_id,
+                ).to_dict(),
+            }
+
+        job = (
+            await self._perception_job_service._load_execution_job(
+                project_id=project_id,
+                stage=stage,
+                session=session,
+                workspace_id=workspace_id,
+                execution_ref=execution_ref,
+            )
+            if execution_ref
+            else await self._perception_job_service._load_latest_stage_job(
+                project_id=project_id,
+                stage=stage,
+                session=session,
+                workspace_id=workspace_id,
+            )
+        )
+        if execution_ref and await self._perception_job_service._execution_invalidated(
+            project_id=project_id,
+            stage=stage,
+            session=session,
+            workspace_id=workspace_id,
+            execution_ref=execution_ref,
+        ):
+            suggestion = NextSuggestion(
+                sourceType="perception_slot",
+                code="PERCEPTION_INVALIDATED",
+                title="诊断已失效",
+                description="输入已更新，本次诊断执行已失效，请重新诊断。",
+                status="failed",
+                action={"kind": "rediagnose", "stage": stage},
+            )
+        elif job is None or job.status == "not_started":
+            suggestion = NextSuggestion(
+                sourceType="perception_slot",
+                code="PERCEPTION_IDLE",
+                title="尚未开始诊断",
+                description="使用显式重诊断开始感知。",
+                status="idle",
+                action={"kind": "rediagnose", "stage": stage},
+            )
+        elif job.status == "stale":
+            suggestion = NextSuggestion(
+                sourceType="perception_slot",
+                code="PERCEPTION_INVALIDATED",
+                title="诊断已失效",
+                description="输入已更新，本次诊断执行已失效，请重新诊断。",
+                status="failed",
+                action={"kind": "rediagnose", "stage": stage},
+            )
+        elif job.status == "failed":
+            suggestion = self._perception_job_service._build_failed_suggestion(job)
+        elif job.status == "done_with_slot":
+            suggestion = self._perception_job_service._build_slot_suggestion(
+                project_id=project_id,
+                job=job,
+                public_project_id=pub_id,
+            )
+        elif job.status == "done_empty":
+            suggestion = NextSuggestion(
+                sourceType="perception_slot",
+                code="PERCEPTION_DONE_EMPTY",
+                title="诊断已完成",
+                description="当前没有需要补充的感知槽位。",
+                status="ready",
+                action={"kind": "rediagnose", "stage": stage},
+            )
+        else:
+            suggestion = self._perception_job_service._build_running_suggestion(job)
+
+        return {
+            "project_id": pub_id,
+            "stage": stage,
+            "suggestion": suggestion.to_dict(),
+        }
 
     @staticmethod
     def _normalize_stage(stage: str) -> str:

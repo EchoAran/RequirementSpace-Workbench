@@ -14,6 +14,7 @@ class AcceptChoiceCommand(BaseModel):
     workspace_id: int
     force: bool = False
     expected_workspace_version: str | int | None = None
+    accepted_by_user_id: int | None = None
 
 
 class RejectChoiceCommand(BaseModel):

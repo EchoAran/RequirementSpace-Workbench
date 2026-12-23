@@ -152,13 +152,18 @@ async def test_prepare_shadow_draft_passes_project_locale_context(monkeypatch):
     duplicate_result.scalar_one_or_none.return_value = None
     stale_result = MagicMock()
     stale_result.scalars.return_value.all.return_value = []
+    branch_result = MagicMock()
+    branch_result.first.return_value = ("branch-public-id", 3)
     session = MagicMock()
-    session.execute = AsyncMock(side_effect=[duplicate_result, stale_result])
+    session.execute = AsyncMock(
+        side_effect=[duplicate_result, stale_result, branch_result]
+    )
     session.flush = AsyncMock()
     session.commit = AsyncMock()
     session.run_sync = AsyncMock(
         return_value=(None, SimpleNamespace(id=11), {"can_write": True})
     )
+    session.scalar = AsyncMock(return_value="feature/shadow")
     task = AsyncMock()
 
     monkeypatch.setattr(
@@ -205,6 +210,7 @@ async def test_regenerate_shadow_draft_passes_user_locale_context(monkeypatch):
     session.run_sync = AsyncMock(
         return_value=(None, SimpleNamespace(id=11), {"can_write": True})
     )
+    session.scalar = AsyncMock(return_value="feature/shadow")
     task = AsyncMock()
 
     monkeypatch.setattr(

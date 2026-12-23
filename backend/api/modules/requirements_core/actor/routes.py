@@ -9,7 +9,14 @@ from backend.api.dependencies.ownership import (
     require_owned_project as require_owned_project,
     require_project_member,
 )
-from backend.api.modules.project_lifecycle.public import DraftRegenerateRequest
+from backend.api.base_schema import DraftRegenerateRequest
+from backend.api.modules.requirements_core.application.single_operations import (
+    execute_typed_single_operation,
+)
+from backend.api.modules.requirements_core.application.operations import (
+    apply_requirement_operations,
+    stable_ref,
+)
 from backend.api.modules.requirements_core.actor.application.actor_generation_service import ActorGenerationService
 from backend.api.modules.requirements_core.actor.application.actor_service import ActorService
 from backend.api.modules.requirements_core.actor.schemas import (
@@ -90,12 +97,15 @@ async def create_actor(
         raise HTTPException(status_code=403, detail="Branch is read-only or protected for current user")
 
     try:
-        ws_id = ws_obj.id
-        return await actor_service.create_actor(
+        return await execute_typed_single_operation(
+            session,
+            action="requirement.actor.create",
             project_id=owned_project.id,
-            req=request,
-            session=session,
-            workspace_id=ws_id,
+            project_public_id=project_id,
+            workspace_id=ws_obj.id,
+            body=request.model_dump(mode="json") if request else {},
+            path={"project_id": project_id},
+            actor_user_id=user.id,
         )
     except ValueError as error:
         raise HTTPException(
@@ -135,13 +145,15 @@ async def update_actor(
         raise HTTPException(status_code=403, detail="Branch is read-only or protected for current user")
 
     try:
-        ws_id = ws_obj.id
-        return await actor_service.update_actor(
+        return await execute_typed_single_operation(
+            session,
+            action="requirement.actor.update",
             project_id=owned_project.id,
-            actor_id=actor_id,
-            req=request,
-            session=session,
-            workspace_id=ws_id,
+            project_public_id=project_id,
+            workspace_id=ws_obj.id,
+            body=request.model_dump(mode="json") if request else {},
+            path={"project_id": project_id, "actor_id": actor_id},
+            actor_user_id=user.id,
         )
     except ValueError as error:
         err_msg = str(error)
@@ -184,12 +196,15 @@ async def delete_actor(
         raise HTTPException(status_code=403, detail="Branch is read-only or protected for current user")
 
     try:
-        ws_id = ws_obj.id
-        return await actor_service.delete_actor(
+        return await execute_typed_single_operation(
+            session,
+            action="requirement.actor.delete",
             project_id=owned_project.id,
-            actor_id=actor_id,
-            session=session,
-            workspace_id=ws_id,
+            project_public_id=project_id,
+            workspace_id=ws_obj.id,
+            body={},
+            path={"project_id": project_id, "actor_id": actor_id},
+            actor_user_id=user.id,
         )
     except ValueError as error:
         raise HTTPException(
@@ -219,6 +234,7 @@ ACTOR_GENERATION_ERRORS = {
     "project_not_found",
     "empty_actors",
     "invalid_actor_payload",
+    "empty_requirements",
 }
 
 
@@ -233,6 +249,22 @@ async def create_actor_generation_draft(
     session: AsyncSession = Depends(get_session),
     commit_guard: None = Depends(reject_commit_write),
 ):
+    """显式草稿入口按项目工作区生成；零项目调用只返回直接输入结果。"""
+    if request.project_id is None:
+        requirements = (request.user_requirements or "").strip()
+        if not requirements:
+            raise HTTPException(status_code=400, detail="empty_requirements")
+        async with llm_context_manager(user, session, project_id=None):
+            try:
+                return await actor_generation_service.generate_inline(
+                    user_requirements=requirements,
+                    user_feedback=request.user_feedback,
+                )
+            except ValueError as error:
+                if str(error) in ACTOR_GENERATION_ERRORS:
+                    raise HTTPException(status_code=400, detail=str(error))
+                raise
+
     owned_project = await require_project_member(request.project_id, user, session)
     from backend.api.modules.version_control.public import resolve_branch_context
     branch_obj, ws_obj, perms = await session.run_sync(

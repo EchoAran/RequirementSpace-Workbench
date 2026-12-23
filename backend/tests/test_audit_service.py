@@ -62,6 +62,10 @@ async def test_audit_service_explicit_actor(test_db, monkeypatch, caplog):
         )
         session.add(project)
         await session.commit()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
+        await session.commit()
         project_id = project.id
 
         # Record audit log with explicit actor context
@@ -123,6 +127,10 @@ async def test_audit_service_context_var_fallback(test_db):
             user_requirements="Reqs"
         )
         session.add(project)
+        await session.commit()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
         await session.commit()
         project_id = project.id
 

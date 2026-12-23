@@ -56,7 +56,10 @@ async def test_project(session_factory) -> int:
         project = ProjectModel(name="Rule Test Project", owner_user_id=1)
         session.add(project)
         await session.flush()
-        branch = RequirementBranchModel(project_id=project.id, name="main")
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
+        branch = RequirementBranchModel(project_id=project.id, responsible_user_id=1, name="main")
         session.add(branch)
         await session.flush()
         workspace = BranchWorkspaceModel(project_id=project.id, branch_id=branch.id)
@@ -371,7 +374,7 @@ async def test_domain_rule_cross_workspace_isolation(session_factory, test_proje
     service = DomainRuleService()
     async with session_factory() as session:
         # Create a branch workspace entity
-        branch = RequirementBranchModel(project_id=project_id, name="branch-iso")
+        branch = RequirementBranchModel(project_id=project_id, responsible_user_id=1, name="branch-iso")
         session.add(branch)
         await session.flush()
         ws = BranchWorkspaceModel(project_id=project_id, branch_id=branch.id)
@@ -420,9 +423,12 @@ async def test_domain_rule_parent_cross_project_and_workspace_rejection(session_
         p2 = ProjectModel(name="Project 2", owner_user_id=1)
         session.add(p2)
         await session.flush()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=p2.id, user_id=p2.owner_user_id, role="owner", status="active"))
+        await session.flush()
 
         # Create a branch workspace in test_project
-        branch = RequirementBranchModel(project_id=project_id, name="branch-cross-ws")
+        branch = RequirementBranchModel(project_id=project_id, responsible_user_id=1, name="branch-cross-ws")
         session.add(branch)
         await session.flush()
         ws = BranchWorkspaceModel(project_id=project_id, branch_id=branch.id)
@@ -559,7 +565,7 @@ async def test_domain_rule_changes_impact_workspace_hash(session_factory, test_p
     project_id, workspace_id = test_project
     service = DomainRuleService()
     async with session_factory() as session:
-        branch = RequirementBranchModel(project_id=project_id, name="feature-rules")
+        branch = RequirementBranchModel(project_id=project_id, responsible_user_id=1, name="feature-rules")
         session.add(branch)
         await session.flush()
         ws = BranchWorkspaceModel(

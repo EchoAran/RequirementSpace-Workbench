@@ -64,6 +64,9 @@ async def _create_project(session: AsyncSession, name: str) -> tuple[ProjectMode
     )
     session.add(project)
     await session.flush()
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+    await session.flush()
     _, workspace = await session.run_sync(lambda s: create_initial_workspace(s, project))
     return project, workspace
 

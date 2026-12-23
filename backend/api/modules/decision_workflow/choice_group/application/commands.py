@@ -39,7 +39,7 @@ class ChoiceCommands:
         session: AsyncSession,
         principal: Principal,
         request: AcceptChoiceRequest,
-    ) -> None:
+    ):
         """在解析模型配置等外部资源之前，拒绝不存在或跨 workspace 的候选。"""
         project_id, workspace_id = await self._authorize(
             session,
@@ -47,7 +47,7 @@ class ChoiceCommands:
             request.project_public_id,
             request.branch_ref,
         )
-        await self._service.resolve_choice_target(
+        return await self._service.resolve_choice_target(
             project_id,
             request.choice_id,
             session,
@@ -74,6 +74,7 @@ class ChoiceCommands:
                 workspace_id=workspace_id,
                 force=request.force,
                 expected_workspace_version=request.expected_workspace_version,
+                accepted_by_user_id=principal.user_id,
             ),
             session,
         )

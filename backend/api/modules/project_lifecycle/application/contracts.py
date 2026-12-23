@@ -1,20 +1,4 @@
-"""空白项目创建的中立业务契约。"""
+"""项目生命周期模块的中立业务契约。
 
-from __future__ import annotations
-
-from pydantic import BaseModel
-
-
-class CreateBlankProjectCommand(BaseModel):
-    user_requirements: str
-    owner_user_id: int
-    project_name: str | None = None
-    project_description: str | None = None
-    knowledge_workspace_id: str | None = None
-
-
-class BlankProjectResult(BaseModel):
-    project_id: str
-    project_name: str
-    project_description: str
-    message: str = "project_created"
+建项输入与结果使用 :mod:`provision_service` 中的命令与结果类型，这里不再保留第二份。
+"""

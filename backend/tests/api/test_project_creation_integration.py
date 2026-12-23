@@ -526,22 +526,19 @@ async def test_project_creation_blank_path_binds_workspace(creation_test_db):
         session.add(chunk)
         await session.commit()
 
-    # 2. Call blank project endpoint with knowledge_workspace_id
+    # 2. Call blank project endpoint with knowledge refs (显式建项，不调用模型)
     client.cookies.set("auth_session", cookie_a)
-    with patch("backend.core.generators.blank_project_generator.BlankProjectGenerator.generate", new_callable=AsyncMock) as mock_generate:
-        mock_generate.return_value = {
-            "project_name": "Blank Test Project Name",
-            "project_description": "Blank Test Desc"
+    res = client.post(
+        "/api/blank_projects",
+        json={
+            "name": "Blank Test Project Name",
+            "initial_intent": "TestRequirements",
+            "description": "Blank Test Desc",
+            "knowledge_refs": ["ws_blank_test"],
         }
-        res = client.post(
-            "/api/blank_projects",
-            json={
-                "user_requirements": "TestRequirements",
-                "knowledge_workspace_id": "ws_blank_test"
-            }
-        )
-        assert res.status_code == 200
-        proj_id = res.json()["projectId"]
+    )
+    assert res.status_code == 200, res.text
+    proj_id = res.json()["projectId"]
 
     # 3. Assert workspace is attached and project_id is set
     async with creation_test_db() as session:
@@ -591,13 +588,13 @@ async def test_project_creation_blank_path_rejects_foreign_workspace(creation_te
     res = client.post(
         "/api/blank_projects",
         json={
-            "user_requirements": "TestRequirements",
-            "project_name": "No Bind",
-            "project_description": "Should fail",
-            "knowledge_workspace_id": "ws_blank_foreign_test",
+            "name": "No Bind",
+            "initial_intent": "TestRequirements",
+            "description": "Should fail",
+            "knowledge_refs": ["ws_blank_foreign_test"],
         },
     )
-    assert res.status_code == 403
+    assert res.status_code == 403, res.text
 
     async with creation_test_db() as session:
         ws_after = await session.get(KnowledgeWorkspaceModel, ws_id)

@@ -14,6 +14,9 @@ from .generation import (
     persist_flow_generation_draft,
     validate_generated_flows,
 )
+from backend.api.modules.requirements_core.generation_context import (
+    load_generation_project_public_id,
+)
 
 
 class FlowGenerationService:
@@ -130,6 +133,9 @@ class FlowGenerationService:
             session=session,
             workspace_id=workspace_id,
         )
+        result["project_id"] = await load_generation_project_public_id(
+            session, draft["project_id"]
+        )
         await get_notifier().mark_stale(
             project_id=draft["project_id"],
             stages={"how"},
@@ -201,7 +207,9 @@ class FlowGenerationService:
         }
 
         response_payload = self._build_response_payload(
-            project_id=project_id,
+            project_id=await load_generation_project_public_id(
+                session, project_id
+            ),
             draft_payload=draft_payload,
             actor_nodes=actor_nodes,
             feature_nodes=feature_nodes,

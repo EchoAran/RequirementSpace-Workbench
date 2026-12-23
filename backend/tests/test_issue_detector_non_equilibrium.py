@@ -54,6 +54,9 @@ async def seeded_project(db_session) -> tuple[int, int]:
     )
     db_session.add(project)
     await db_session.flush()
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    db_session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+    await db_session.flush()
     _, workspace = await db_session.run_sync(lambda s: create_initial_workspace(s, project))
     return project.id, workspace.id
 
@@ -456,6 +459,9 @@ async def test_how_detector_detects_invalid_step_actor_and_business_object(db_se
     # Create Actor and BO in a different project
     other_proj = ProjectModel(owner_user_id=1, name="其他项目", user_requirements="需求")
     db_session.add(other_proj)
+    await db_session.flush()
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    db_session.add(_OwnerMember(project_id=other_proj.id, user_id=other_proj.owner_user_id, role="owner", status="active"))
     await db_session.flush()
 
     _, other_workspace = await db_session.run_sync(lambda s: create_initial_workspace(s, other_proj))

@@ -34,6 +34,7 @@ class TaskResponse(CamelModel):
     id: int
     project_id: int
     task_type: str
+    public_ref: str | None = None
     title: str
     description: str | None = None
     target_type: str | None = None
@@ -45,7 +46,11 @@ class TaskResponse(CamelModel):
     assigned_to_user_id: int
     content_snapshot: dict | list | None = None
     content_hash: str | None = None
+    target_logical_uuid: str | None = None
     decision_note: str | None = None
+    decision_source: str | None = None
+    completed_by_user_id: int | None = None
+    completed_by_email: str | None = None
     due_at: datetime | None = None
     completed_at: datetime | None = None
     created_at: datetime
@@ -60,6 +65,10 @@ class TaskResponse(CamelModel):
 
     # Flag indicating whether node content has changed since the task was created
     content_changed: bool = False
+
+    # 目标任务真实工作区：读取时解析，决策提交用同一分支与修订作为前置版本。
+    workspace_branch: str | None = None
+    model_revision: int | None = None
 
 class UserTaskProjectSummary(CamelModel):
     project_id: str

@@ -337,10 +337,16 @@ export function TaskDecisionModal({ task, projectId, onClose, onDecided }: TaskD
     try {
       setLoading(true);
       setError(null);
-      await decideTask(projectId, task.id, {
-        decision,
-        decisionNote: decisionNote.trim() || undefined,
-      });
+      await decideTask(
+        projectId,
+        task.publicRef || task.id,
+        {
+          decision,
+          decisionNote: decisionNote.trim() || undefined,
+        },
+        // 顶栏任务可能属于其它工作区：用任务读取时解析出的分支与修订提交。
+        { branch: task.workspaceBranch, revision: task.modelRevision }
+      );
       onDecided();
     } catch (err: any) {
       const detail = err?.response?.data?.detail;

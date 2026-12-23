@@ -638,11 +638,8 @@ export const normalizeScopeStatus = (status: string | undefined | null): 'curren
 export const getRootCapabilities = (space: RequirementSpace | null): any[] => {
   if (!space) return [];
   const features = space.features || [];
-  const dbRoot = features.find(f => f.parentId === null);
-  if (!dbRoot) return [];
-  
   return features
-    .filter(f => f.parentId === dbRoot.featureId)
+    .filter(f => f.parentId === null || f.parentId === undefined)
     .map(f => ({
       ...f,
       id: f.featureId.toString(),
@@ -670,6 +667,33 @@ export const getChildCapabilities = (space: RequirementSpace | null, capId: stri
     }));
 };
 
+export const getFeatureParentOptions = (space: RequirementSpace | null): any[] => {
+  if (!space) return [];
+  const features = space.features || [];
+  const byParent = new Map<number | null, any[]>();
+  for (const feature of features) {
+    const key = feature.parentId ?? null;
+    const siblings = byParent.get(key) || [];
+    siblings.push(feature);
+    byParent.set(key, siblings);
+  }
+  const ordered: any[] = [];
+  const seen = new Set<number>();
+  const visit = (parentId: number | null) => {
+    for (const feature of byParent.get(parentId) || []) {
+      if (seen.has(feature.featureId)) continue;
+      seen.add(feature.featureId);
+      ordered.push(feature);
+      visit(feature.featureId);
+    }
+  };
+  visit(null);
+  for (const feature of features) {
+    if (!seen.has(feature.featureId)) ordered.push(feature);
+  }
+  return ordered;
+};
+
 export const groupScopeItems = (space: RequirementSpace | null) => {
   const empty = { inScope: [], deferred: [], dependencies: [], outOfScope: [], excluded: [], undecided: [] };
   if (!space) return empty;
@@ -677,7 +701,7 @@ export const groupScopeItems = (space: RequirementSpace | null) => {
   // Filter leaf capabilities only
   const leafFeatures = (space.features || []).filter(f => {
     const isParent = (space.features || []).some(child => child.parentId === f.featureId);
-    return f.parentId !== null && !isParent;
+    return !isParent;
   });
 
   const mapToNode = (f: FeatureNode) => {

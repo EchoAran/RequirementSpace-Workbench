@@ -1,18 +1,11 @@
 from datetime import datetime
-from enum import StrEnum
 from typing import Literal
 
 from pydantic import Field
 
-from backend.api.base_schema import CamelModel
+from backend.api.base_schema import CamelModel, ConfirmationStatusEnum
 from backend.api.modules.decision_workflow.public import ChoiceGroupResponse
 from backend.api.modules.diagnosis_quality.public import FindingResponse
-
-
-class ConfirmationStatusEnum(StrEnum):
-    ai_assumption = "ai_assumption"
-    needs_confirmation = "needs_confirmation"
-    confirmed = "confirmed"
 
 class ProjectListItemResponse(CamelModel):
     id: str
@@ -224,6 +217,7 @@ class ProjectDetailResponse(CamelModel):
     flows: list[FlowDetail] = []
     domain_rules: list[DomainRuleDetail] = []
     kano_status: str = "missing"
+    kano_generation_status: str | None = None
     unlocked_stages: list[str] = []
     unresolved_gates: list[UnresolvedGateResponse] = []
     status_code: str = "not_started"
@@ -231,6 +225,121 @@ class ProjectDetailResponse(CamelModel):
     issue_count: int = 0
     current_user_role: str | None = None
     members_summary: list[dict] | None = None
+    read_ref: dict | None = None
+    activity_cursor: str | None = None
+    model_revision: int | None = None
+    head_commit_public_id: str | None = None
+
+class HistoricalActorDetail(ActorDetail):
+    actor_id: int | None = None
+    actor_name: str = ""
+    actor_description: str = ""
+    updated_at: datetime | None = None
+
+
+class HistoricalAcceptanceCriterionDetail(AcceptanceCriterionDetail):
+    criterion_id: int | None = None
+    updated_at: datetime | None = None
+
+
+class HistoricalScopeDetail(ScopeDetail):
+    scope_id: int | None = None
+    updated_at: datetime | None = None
+    feature_logical_uuid: str | None = None
+
+
+class HistoricalScenarioDetail(ScenarioDetail):
+    scenario_id: int | None = None
+    feature_id: int | None = None
+    actor_id: int | None = None
+    feature_logical_uuid: str | None = None
+    actor_logical_uuid: str | None = None
+    acceptance_criteria: list[HistoricalAcceptanceCriterionDetail] = []
+    updated_at: datetime | None = None
+
+
+class HistoricalFeatureDetail(FeatureDetail):
+    feature_id: int | None = None
+    actor_ids: list[int] = []
+    parent_id: int | None = None
+    children_ids: list[int] = []
+    parent_logical_uuid: str | None = None
+    child_logical_uuids: list[str] = []
+    actor_logical_uuids: list[str] = []
+    scenarios: list[HistoricalScenarioDetail] = []
+    scope: HistoricalScopeDetail | None = None
+    updated_at: datetime | None = None
+
+
+class HistoricalBusinessObjectAttributeDetail(BusinessObjectAttributeDetail):
+    business_object_attribute_id: int | None = None
+    updated_at: datetime | None = None
+
+
+class HistoricalBusinessObjectDetail(BusinessObjectDetail):
+    business_object_id: int | None = None
+    business_object_attributes: list[HistoricalBusinessObjectAttributeDetail] = []
+    updated_at: datetime | None = None
+
+
+class HistoricalFlowStepDetail(FlowStepDetail):
+    step_id: int | None = None
+    actor_ids: list[int] = []
+    input_business_object_ids: list[int] = []
+    output_business_object_ids: list[int] = []
+    actor_logical_uuids: list[str] = []
+    input_business_object_logical_uuids: list[str] = []
+    output_business_object_logical_uuids: list[str] = []
+    updated_at: datetime | None = None
+
+
+class HistoricalFlowTransitionDetail(FlowTransitionDetail):
+    transition_id: int | None = None
+    source_step_id: int | None = None
+    target_step_id: int | None = None
+    source_step_logical_uuid: str | None = None
+    target_step_logical_uuid: str | None = None
+    rule_ids: list[int] = []
+    rule_logical_uuids: list[str] = []
+    updated_at: datetime | None = None
+
+
+class HistoricalFlowDetail(FlowDetail):
+    flow_id: int | None = None
+    feature_ids: list[int] = []
+    feature_logical_uuids: list[str] = []
+    flow_steps: list[HistoricalFlowStepDetail] = []
+    transitions: list[HistoricalFlowTransitionDetail] = []
+    updated_at: datetime | None = None
+
+
+class HistoricalRuleLinkDetail(RuleLinkDetail):
+    id: int | None = None
+    rule_id: int | None = None
+    rule_logical_uuid: str | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+class HistoricalDomainRuleDetail(DomainRuleDetail):
+    rule_id: int | None = None
+    id: int | None = None
+    parent_rule_id: int | None = None
+    parent_rule_logical_uuid: str | None = None
+    links: list[HistoricalRuleLinkDetail] = []
+    child_rule_ids: list[int] = []
+    child_rule_logical_uuids: list[str] = []
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+class HistoricalProjectDetailResponse(ProjectDetailResponse):
+    actors: list[HistoricalActorDetail] = []
+    features: list[HistoricalFeatureDetail] = []
+    business_objects: list[HistoricalBusinessObjectDetail] = []
+    flows: list[HistoricalFlowDetail] = []
+    domain_rules: list[HistoricalDomainRuleDetail] = []
+
 
 class ScopeImpactPreviewRequest(CamelModel):
     feature_id: int
@@ -302,9 +411,12 @@ class StageProgressItem(CamelModel):
     failed_checks: list[FailedCheck] = []
     blocking_findings: list[FindingResponse] = []
     analysis_status: AnalysisStatus = AnalysisStatus(status="idle")
+    has_content: bool = False
 
 class StageProgressResponse(CamelModel):
     project_id: str
+    preview_ready: bool = False
+    preview_unready_stages: list[str] = []
     stages: list[StageProgressItem]
 
 
@@ -332,6 +444,66 @@ class ActivityFeedResponse(CamelModel):
     events: list[ActivityEventResponse]
     next_cursor: str
     model_revision: int
+
+
+class ActivityStreamReady(CamelModel):
+    branch_ref: str
+    cursor: str
+    model_revision: int
+    read_ref: dict
+
+
+class ActivityStreamNotice(CamelModel):
+    reason: str
+    cursor: str
+    model_revision: int
+    reload_required: bool = False
+
+
+class SharedProjectionMeta(CamelModel):
+    schema_version: str = "a07.shared-projection.v1"
+    project_id: str
+    scope: str
+    read_ref: dict
+    model_revision: int
+    activity_cursor: str
+    covered: list[str] = []
+    next_cursor: str | None = None
+    complete: bool = True
+
+
+class SharedProjectionResponse(SharedProjectionMeta):
+    data: dict
+
+
+class JobInputBasis(CamelModel):
+    project_id: str
+    branch_ref: str | None = None
+    read_ref: dict = {}
+    model_revision: int | None = None
+    input_hash: str | None = None
+    knowledge_refs: list[dict] = []
+    captured_at: str | None = None
+
+
+class JobRefResponse(CamelModel):
+    job_ref: str
+    kind: str
+    status: str
+    project_id: str
+    input_basis: JobInputBasis
+    progress: int | None = None
+    result_ref: dict | None = None
+    error: str | None = None
+    resumable: bool = False
+    current_validity: dict = {}
+    created_at: str | None = None
+    updated_at: str | None = None
+
+
+class JobListResponse(CamelModel):
+    jobs: list[JobRefResponse]
+    next_cursor: str | None = None
 
 
 class WorkspaceHydrationResponse(CamelModel):

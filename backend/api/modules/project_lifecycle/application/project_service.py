@@ -44,6 +44,11 @@ from .stage_transition_helpers import (
     get_stage_transition_config,
     parse_unlocked_stages,
 )
+from .stage_progress.activity import (
+    WorkspaceContentSignals,
+    load_workspace_content_signals,
+    workspace_content_signals_from_loaded,
+)
 
 
 async def _resolve_branch_context(session, project_id: int, branch_ref: str | None = None, user_id: int | None = None):
@@ -51,6 +56,10 @@ async def _resolve_branch_context(session, project_id: int, branch_ref: str | No
     return await session.run_sync(
         lambda s: resolve_branch_context(s, project_id, branch_ref, user_id)
     )
+
+
+class ActivityCursorExpired(ValueError):
+    """The supplied cursor is ahead of the observable workspace stream."""
 
 
 class ProjectService:
@@ -95,6 +104,7 @@ class ProjectService:
                 RequirementBranchModel.project_id,
                 BranchWorkspaceModel.id,
                 BranchWorkspaceModel.unlocked_stages,
+                BranchWorkspaceModel.kano_status,
             )
             .join(
                 BranchWorkspaceModel,
@@ -106,9 +116,16 @@ class ProjectService:
             )
         )
         main_ws_map = {
-            project_id: (ws_id, unlocked)
-            for project_id, ws_id, unlocked in main_ws_res.all()
+            project_id: (ws_id, unlocked, kano_status)
+            for project_id, ws_id, unlocked, kano_status in main_ws_res.all()
         }
+        main_content_signals = await load_workspace_content_signals(
+            session,
+            {
+                ws_id: (project_id, kano_status)
+                for project_id, (ws_id, _unlocked, kano_status) in main_ws_map.items()
+            },
+        )
 
         response = []
         for p, role, member_count in rows:
@@ -138,7 +155,7 @@ class ProjectService:
                     all_timestamps.append(entity.updated_at)
             effective_updated_at = max(all_timestamps) if all_timestamps else p.updated_at
 
-            main_ws_id, main_unlocked = main_ws_map[p.id]
+            main_ws_id, main_unlocked, _main_kano = main_ws_map[p.id]
             issue_count = await self._count_visible_open_issues(
                 project=p,
                 session=session,
@@ -146,7 +163,7 @@ class ProjectService:
                 unlocked_stages=main_unlocked,
             )
             status_code, status = self._derive_project_status(
-                project=p,
+                signals=main_content_signals[main_ws_id],
                 issue_count=issue_count,
                 perception_slot=None,
             )
@@ -199,35 +216,14 @@ class ProjectService:
 
     def _derive_project_status(
         self,
-        project: ProjectModel,
+        signals: WorkspaceContentSignals,
         issue_count: int,
         perception_slot=None,
     ) -> tuple[str, str]:
-        features = project.features or []
-        leaf_features = [
-            feature
-            for feature in features
-            if not (feature.child_relations or [])
-        ]
-        has_any_content = any(
-            (
-                project.actors,
-                features,
-                project.scenarios,
-                project.business_objects,
-                project.flows,
-            )
-        )
-        has_scope_pending = bool(leaf_features) and any(
-            feature.scope is None
-            or not (feature.scope.status or "").strip()
-            for feature in leaf_features
-        )
-        is_scope_ready = bool(leaf_features) and all(
-            feature.scope is not None and (feature.scope.status or "").strip()
-            for feature in leaf_features
-        )
-        has_modeling_backbone = bool(project.actors) and bool(features) and bool(project.flows)
+        has_any_content = signals.content.has_any
+        has_scope_pending = signals.has_scope_pending
+        is_scope_ready = signals.is_scope_ready
+        has_modeling_backbone = signals.has_modeling_backbone
 
         if not has_any_content:
             return "not_started", "未开始"
@@ -241,7 +237,7 @@ class ProjectService:
         if has_modeling_backbone and has_scope_pending:
             return "scope_pending", "范围待确认"
 
-        if has_modeling_backbone and (is_scope_ready or not leaf_features):
+        if has_modeling_backbone and (is_scope_ready or not signals.has_leaf_features):
             return "converged", "已基本收敛"
 
         return "in_progress", "建模中"
@@ -292,8 +288,11 @@ class ProjectService:
             workspace_id=ws_id,
             unlocked_stages=effective_stages,
         )
+        content_signals = workspace_content_signals_from_loaded(
+            project, ws_obj.kano_status
+        )
         status_code, status = self._derive_project_status(
-            project=project,
+            signals=content_signals,
             issue_count=issue_count,
             perception_slot=perception_slot,
         )
@@ -311,6 +310,12 @@ class ProjectService:
             status=status,
             unresolved_gates=unresolved_gates,
         )
+        if _branch_obj is not None:
+            detail_response.activity_cursor = (
+                f"workspace:{_branch_obj.public_id}:"
+                f"{getattr(ws_obj, 'activity_sequence', 0)}"
+            )
+        detail_response.model_revision = getattr(ws_obj, "model_revision", None)
         return detail_response
 
     async def delete_project(self, project_id: int, session: AsyncSession) -> dict:
@@ -321,7 +326,7 @@ class ProjectService:
             raise ValueError("project_not_found")
 
         await session.delete(p)
-        await session.commit()
+        await session.flush()
         return {"project_id": p.public_id, "message": "project_deleted"}
 
     async def delete_perception_slot(
@@ -346,8 +351,6 @@ class ProjectService:
         slots = (await session.execute(slot_stmt)).scalars().all()
         for slot in slots:
             await session.delete(slot)
-        await session.commit()
-
         return {"project_id": p.public_id, "message": "perception_slot_deleted"}
 
     @staticmethod
@@ -384,7 +387,7 @@ class ProjectService:
 
         p.name = name.strip()
         p.description = description.strip()
-        await session.commit()
+        await session.flush()
         return {
             "project_id": p.public_id,
             "name": p.name,
@@ -489,6 +492,33 @@ class ProjectService:
         )
         service = SplSyntaxExportService()
         return await service.export(detail, content_locale=content_locale)
+
+    async def export_project_spl_syntax_for_user(
+        self,
+        project_id: int,
+        session: AsyncSession,
+        user_id: int,
+        branch_ref: str | None = None,
+    ) -> str:
+        """Resolve the account/project effective locale and export SPL syntax."""
+        from backend.api.modules.auth_account.public import get_account_identity
+        from backend.core.locale import resolve_effective_locale
+
+        project = await session.get(ProjectModel, project_id)
+        if project is None:
+            raise ValueError("project_not_found")
+        account = await get_account_identity(session, user_id)
+        content_locale = resolve_effective_locale(
+            project.content_locale,
+            account.preferred_locale,
+        )[0]
+        return await self.export_project_spl_syntax(
+            project_id=project_id,
+            session=session,
+            content_locale=content_locale,
+            branch_ref=branch_ref,
+            user_id=user_id,
+        )
 
     async def export_project_spl_semantic(
         self,
@@ -805,6 +835,331 @@ class ProjectService:
             model_revision=model_revision,
             head_commit_public_id=head_commit_public_id,
             activity_cursor=activity_cursor,
+        )
+
+    async def _job_input_basis(
+        self,
+        session,
+        project_id: int,
+        project_public_id: str,
+        *,
+        branch_public_id: str | None,
+        snapshot: dict | None,
+        input_hash: str | None,
+        captured_at,
+    ):
+        import hashlib
+        import json
+
+        from backend.api.modules.project_lifecycle.schemas.project import (
+            JobInputBasis,
+        )
+        data = snapshot or {}
+        model_revision = data.get(
+            "modelRevision",
+            data.get("model_revision", data.get("_model_revision")),
+        )
+        read_ref = data.get("_read_ref") or {}
+        if not read_ref and branch_public_id:
+            read_ref = {
+                "kind": "workspace",
+                "read_kind": "workspace",
+                "branch_ref": branch_public_id,
+                "model_revision": model_revision,
+            }
+        if not input_hash:
+            input_hash = hashlib.sha256(
+                json.dumps(data, sort_keys=True, ensure_ascii=False, default=str).encode(
+                    "utf-8"
+                )
+            ).hexdigest()
+        return JobInputBasis(
+            project_id=project_public_id,
+            branch_ref=branch_public_id,
+            read_ref=read_ref,
+            model_revision=model_revision if isinstance(model_revision, int) else None,
+            input_hash=input_hash,
+            knowledge_refs=data.get("_knowledge_refs", []) or [],
+            captured_at=captured_at.isoformat() if captured_at else None,
+        )
+
+    async def get_job_projection(
+        self,
+        project_id: int,
+        project_public_id: str,
+        user_id: int,
+        job_ref: str,
+        session: AsyncSession,
+    ):
+        from backend.api.modules.project_lifecycle.schemas.project import (
+            JobRefResponse,
+        )
+        from backend.database.model import (
+            PerceptionJobModel,
+            PreviewShadowDraftModel,
+            PrototypePreviewModel,
+            RequirementBranchModel,
+            BranchWorkspaceModel,
+        )
+
+        kind, _, raw_id = job_ref.partition(":")
+        if kind not in {"prototype", "perception", "shadow"} or not raw_id:
+            raise ValueError("invalid_job_ref")
+        if kind == "shadow":
+            row = await session.scalar(
+                select(PreviewShadowDraftModel).where(
+                    PreviewShadowDraftModel.draft_id == raw_id,
+                    PreviewShadowDraftModel.project_id == project_id,
+                )
+            )
+        else:
+            try:
+                row_id = int(raw_id)
+            except ValueError as error:
+                raise ValueError("invalid_job_ref") from error
+            model = {
+                "prototype": PrototypePreviewModel,
+                "perception": PerceptionJobModel,
+            }[kind]
+            row = await session.get(model, row_id)
+        if row is None or row.project_id != project_id:
+            raise ValueError("job_not_found")
+
+        branch_public_id = None
+        workspace_id = getattr(row, "workspace_id", None)
+        if workspace_id:
+            branch_public_id = await session.scalar(
+                select(RequirementBranchModel.public_id)
+                .join(
+                    BranchWorkspaceModel,
+                    BranchWorkspaceModel.branch_id == RequirementBranchModel.id,
+                )
+                .where(BranchWorkspaceModel.id == workspace_id)
+            )
+        if kind == "prototype":
+            snapshot = row.input_snapshot or {}
+            branch_public_id = snapshot.get("_branch_ref") or branch_public_id
+            status_map = {"generating": "running", "ready": "succeeded", "failed": "failed"}
+            status = status_map.get(row.status, row.status)
+            job_ref_value = f"prototype:{row.id}"
+            input_hash = None
+            error = row.error_message or None
+            result_ref = {"kind": "prototype_preview", "id": row.id}
+            created_at, updated_at = row.created_at, row.updated_at
+            knowledge_snapshot = snapshot
+        elif kind == "perception":
+            snapshot = dict(row.input_basis_json or {})
+            snapshot["context_hash"] = row.context_hash
+            snapshot["target"] = row.target_id
+            status_map = {"running": "running", "done": "succeeded", "failed": "failed"}
+            status = status_map.get(row.status, row.status)
+            job_ref_value = f"perception:{row.id}"
+            input_hash = row.context_hash
+            error = row.error_message or None
+            result_ref = {"kind": "perception_job", "id": row.id}
+            created_at, updated_at = row.created_at, row.updated_at
+            knowledge_snapshot = snapshot
+        else:
+            snapshot = dict(row.base_snapshot_json or {})
+            snapshot["base_snapshot_hash"] = row.base_snapshot_hash
+            snapshot["shadow_snapshot_hash"] = row.shadow_snapshot_hash
+            status_map = {"generating": "running", "ready": "succeeded", "failed": "failed"}
+            status = status_map.get(row.status, row.status)
+            job_ref_value = f"shadow:{row.draft_id}"
+            input_hash = row.base_snapshot_hash
+            error = row.error_message or None
+            result_ref = {"kind": "shadow_draft", "id": row.draft_id}
+            created_at, updated_at = row.created_at, row.updated_at
+            knowledge_snapshot = snapshot
+
+        basis = await self._job_input_basis(
+            session,
+            project_id,
+            project_public_id,
+            branch_public_id=branch_public_id,
+            snapshot=knowledge_snapshot,
+            input_hash=input_hash,
+            captured_at=created_at,
+        )
+        current_revision = None
+        branch_exists = False
+        if branch_public_id:
+            from backend.database.model import (
+                BranchWorkspaceModel,
+                RequirementBranchModel,
+            )
+
+            current_revision = await session.scalar(
+                select(BranchWorkspaceModel.model_revision)
+                .join(
+                    RequirementBranchModel,
+                    RequirementBranchModel.id == BranchWorkspaceModel.branch_id,
+                )
+                .where(RequirementBranchModel.public_id == branch_public_id)
+            )
+            branch_exists = current_revision is not None
+        from backend.database.model import KnowledgeDocumentModel
+
+        current_documents = (
+            await session.execute(
+                select(KnowledgeDocumentModel).where(
+                    KnowledgeDocumentModel.project_id == project_id,
+                    KnowledgeDocumentModel.status == "ready",
+                )
+            )
+        ).scalars().all()
+        current_by_public_id = {
+            document.public_id: document for document in current_documents
+        }
+        knowledge_valid = True
+        for captured_document in basis.knowledge_refs:
+            current_document = current_by_public_id.get(
+                captured_document.get("documentId")
+            )
+            if (
+                current_document is None
+                or current_document.sha256 != captured_document.get("sha256")
+                or current_document.status != captured_document.get("status")
+            ):
+                knowledge_valid = False
+                break
+        current_validity = {
+            "branchExists": branch_exists,
+            "currentModelRevision": current_revision,
+            "capturedModelRevision": basis.model_revision,
+            "knowledgeValid": knowledge_valid,
+            "stale": (
+                (branch_exists and basis.model_revision is not None and current_revision != basis.model_revision)
+                or not knowledge_valid
+            ),
+        }
+        normalized_error = None if status == "succeeded" else error
+        progress = 100 if status == "succeeded" else (0 if status == "running" else None)
+        return JobRefResponse(
+            job_ref=job_ref_value,
+            kind=kind,
+            status=status,
+            project_id=project_public_id,
+            input_basis=basis,
+            progress=progress,
+            result_ref=result_ref,
+            error=normalized_error,
+            resumable=False,
+            current_validity=current_validity,
+            created_at=created_at.isoformat() if created_at else None,
+            updated_at=updated_at.isoformat() if updated_at else None,
+        )
+
+    async def list_job_projections(
+        self,
+        project_id: int,
+        project_public_id: str,
+        user_id: int,
+        session: AsyncSession,
+        limit: int = 50,
+    ):
+        from backend.api.modules.project_lifecycle.schemas.project import (
+            JobListResponse,
+        )
+        from backend.database.model import (
+            PerceptionJobModel,
+            PreviewShadowDraftModel,
+            PrototypePreviewModel,
+        )
+
+        refs: list[str] = []
+        for model, kind in (
+            (PrototypePreviewModel, "prototype"),
+            (PerceptionJobModel, "perception"),
+            (PreviewShadowDraftModel, "shadow"),
+        ):
+            rows = (
+                await session.execute(
+                    select(model)
+                    .where(model.project_id == project_id)
+                    .order_by(model.created_at.desc())
+                    .limit(limit)
+                )
+            ).scalars().all()
+            for row in rows:
+                refs.append(f"{kind}:{row.id}" if kind != "shadow" else f"shadow:{row.draft_id}")
+        jobs = []
+        for ref in refs[:limit]:
+            jobs.append(
+                await self.get_job_projection(
+                    project_id,
+                    project_public_id,
+                    user_id,
+                    ref,
+                    session,
+                )
+            )
+        jobs.sort(key=lambda job: job.created_at or "", reverse=True)
+        return JobListResponse(jobs=jobs)
+
+    async def get_sync_ready(
+        self,
+        project_id: int,
+        session: AsyncSession,
+        branch_ref: str | None,
+        user_id: int,
+        after: str | None,
+    ):
+        """Return the authoritative cursor/revision from one consistent workspace read."""
+        from backend.api.modules.project_lifecycle.schemas.project import (
+            ActivityStreamReady,
+        )
+        from backend.api.modules.version_control.public import resolve_state
+
+        branch_obj, ws_obj, _perms = await _resolve_branch_context(
+            session, project_id, branch_ref, user_id
+        )
+        sequence = ws_obj.activity_sequence
+        if after is not None:
+            parts = after.split(":")
+            if len(parts) != 3 or parts[0] != "workspace":
+                raise ValueError("invalid_activity_cursor")
+            if parts[1] != branch_obj.public_id:
+                raise ValueError("invalid_activity_cursor")
+            try:
+                sequence = int(parts[2])
+            except ValueError as error:
+                raise ValueError("invalid_activity_cursor") from error
+            if sequence < 0:
+                raise ValueError("invalid_activity_cursor")
+            if sequence > ws_obj.activity_sequence:
+                raise ActivityCursorExpired(
+                    f"workspace:{branch_obj.public_id}:{sequence}"
+                )
+        _state, read_ref = await session.run_sync(
+            lambda db: resolve_state(
+                db, project_id, f"workspace:{branch_obj.public_id}"
+            )
+        )
+        cursor = f"workspace:{branch_obj.public_id}:{sequence}"
+        return ActivityStreamReady(
+            branch_ref=branch_obj.public_id,
+            cursor=cursor,
+            model_revision=ws_obj.model_revision,
+            read_ref=read_ref.model_dump(mode="json"),
+        )
+
+    async def list_activity_since(
+        self,
+        project_id: int,
+        session: AsyncSession,
+        branch_ref: str,
+        user_id: int,
+        after: str,
+        limit: int = 200,
+    ):
+        return await self.list_activity_events(
+            project_id=project_id,
+            session=session,
+            branch_ref=branch_ref,
+            user_id=user_id,
+            after=after,
+            limit=limit,
         )
 
     async def list_activity_events(

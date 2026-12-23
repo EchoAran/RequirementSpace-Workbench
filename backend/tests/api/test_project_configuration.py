@@ -65,6 +65,10 @@ async def test_project_configuration_workflow(test_db):
         )
         session.add(project)
         await session.commit()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
+        await session.commit()
         project_public_id = project.public_id
         project_id = project.id
 
@@ -296,6 +300,9 @@ async def test_legacy_two_strategy_default_config_upgrades_to_five_templates(tes
         )
         session.add(project)
         await session.flush()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
         session.add(ProjectGenerationStrategyConfigModel(
             project_id=project.id,
             enabled=True,
@@ -331,6 +338,10 @@ async def test_project_configuration_strategy_validations(test_db):
             user_requirements="Test requirements."
         )
         session.add(project)
+        await session.commit()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
         await session.commit()
         project_public_id = project.public_id
 
@@ -460,6 +471,10 @@ async def test_project_configuration_knowledge_and_roles(test_db):
             user_requirements="Test requirements."
         )
         session.add(project)
+        await session.commit()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
         await session.commit()
         project_public_id = project.public_id
         project_id = project.id

@@ -33,6 +33,8 @@ class PrototypePreviewResponse(CamelModel):
     created_at: datetime
     updated_at: datetime
     shadow_draft_id: str | None = None
+    job_ref: str | None = None
+    input_basis: dict | None = None
 
 
 class PrototypePreviewNotFoundResponse(CamelModel):

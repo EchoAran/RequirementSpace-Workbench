@@ -20,6 +20,12 @@ from backend.api.modules.version_control.application.branch_service import (
 from backend.api.modules.version_control.application.commit_service import (
     build_commit_summary,
 )
+from backend.api.modules.version_control.application.confirmation_metadata import (
+    build_commit_summary as build_metadata_summary,
+    build_confirmation_entries,
+    candidate_entries_from_commit,
+    inherit_confirmations,
+)
 from backend.api.modules.version_control.application.errors import (
     HeadChangedError,
     MergeBlockedError,
@@ -28,6 +34,7 @@ from backend.api.modules.version_control.application.errors import (
 from backend.api.modules.version_control.application.merge_service import (
     _check_blocking_reasons,
     _find_merge_base,
+    merge_policy as _merge_policy,
     _load_mr,
     _user_role_in_project,
     sync_mrs_on_branch_commit,
@@ -35,6 +42,9 @@ from backend.api.modules.version_control.application.merge_service import (
 from backend.api.modules.version_control.application.workspace_restoration import (
     restore_workspace_from_state,
     scrub_workspace,
+)
+from backend.api.modules.version_control.application.workspace_serializer import (
+    serialize_workspace,
 )
 from backend.api.modules.version_control.domain.semantic_merge import (
     compute_three_way_merge,
@@ -57,11 +67,36 @@ from backend.core.model_invariants.rule_invariants import (
 )
 from backend.database.model import (
     AuditLogModel,
+    BranchWorkspaceModel,
     MergeRequestModel,
     RequirementBranchModel,
     RequirementCommitModel,
     RequirementCommitParentModel,
 )
+
+
+def _workspace_matches_commit(db: Session, workspace, commit_id: int | None) -> bool:
+    if workspace is None:
+        return False
+    if not commit_id:
+        return False
+    commit = db.get(RequirementCommitModel, commit_id)
+    if commit is None:
+        return False
+    state = serialize_workspace(db, workspace)
+    return compute_state_hash(to_deterministic_json(state)) == commit.state_hash
+
+
+def _workspace_dirty(db: Session, branch_id: int) -> bool:
+    branch = db.get(RequirementBranchModel, branch_id)
+    workspace = db.scalars(
+        select(BranchWorkspaceModel).where(
+            BranchWorkspaceModel.branch_id == branch_id
+        )
+    ).first()
+    return not _workspace_matches_commit(
+        db, workspace, branch.head_commit_id if branch else None
+    )
 
 
 def _load_commit_state(db: Session, commit_id: int | None) -> dict[str, Any]:
@@ -231,10 +266,20 @@ def get_merge_preview(
     result = compute_three_way_merge(base_state, target_state, source_state)
     meta = _merge_preview_meta(db, mr, base_id)
 
+    policy, policy_revision = _merge_policy(db, mr.project_id)
     return MergePreviewResponse(
         merge_base_public_id=meta["merge_base_public_id"],
         source_head_public_id=meta["source_head_public_id"],
         target_head_public_id=meta["target_head_public_id"],
+        target_model_revision=db.scalar(
+            select(BranchWorkspaceModel.model_revision).where(
+                BranchWorkspaceModel.branch_id == mr.target_branch_id
+            )
+        ),
+        policy=policy,
+        policy_revision=policy_revision,
+        source_workspace_dirty=_workspace_dirty(db, mr.source_branch_id),
+        target_workspace_dirty=_workspace_dirty(db, mr.target_branch_id),
         conflict_count=len(result["conflicts"]),
         conflicts=[_conflict_response(c) for c in result["conflicts"]],
         auto_merged_summary=result["auto_merged"],
@@ -423,6 +468,37 @@ def perform_merge(
     if target_branch is None or source_branch is None:
         raise MergeBlockedError("merge_blocked", reasons=["target_or_source_branch_not_found"])
 
+    target_workspace = db.scalars(
+        select(BranchWorkspaceModel).where(
+            BranchWorkspaceModel.branch_id == target_branch.id
+        )
+    ).first()
+    if target_workspace is None:
+        raise MergeBlockedError("merge_blocked", reasons=["target_workspace_not_found"])
+    if req.target_model_revision is not None and target_workspace.model_revision != req.target_model_revision:
+        raise HeadChangedError(
+            "Target workspace revision changed since preview; refresh and retry",
+            current_head_commit_id=target_branch.head_commit_id,
+        )
+    current_policy, current_policy_revision = _merge_policy(db, project_id)
+    if req.policy_revision is not None and req.policy_revision != current_policy_revision:
+        raise HeadChangedError(
+            "Merge policy revision changed since preview; refresh and retry",
+            current_head_commit_id=target_branch.head_commit_id,
+        )
+    # 目标工作区必须与 HEAD 完全一致；未提交内容不能成为合并写入的基底。
+    if not _workspace_matches_commit(db, target_workspace, target_branch.head_commit_id):
+        raise MergeConflictError("target_workspace_dirty", structure_errors=["target_workspace_dirty"])
+    source_workspace_dirty = not _workspace_matches_commit(
+        db,
+        db.scalars(
+            select(BranchWorkspaceModel).where(
+                BranchWorkspaceModel.branch_id == source_branch.id
+            )
+        ).first(),
+        source_branch.head_commit_id,
+    )
+
     # heads 校验优先于阻塞原因检查：source/target 在预览后推进应返回 409（HeadChangedError），
     # 而不是被 _check_blocking_reasons 的 source_branch_advanced 当作 400 阻塞处理。
     # 三个 head 字段必填（Pydantic 校验），此处仅校验一致性；无法解析的 ID 也视为不匹配。
@@ -461,12 +537,29 @@ def perform_merge(
     merged_state = result["merged_state"]
     _validate_merged_structure(db, project_id, merged_state)
 
+    source_head_commit = db.get(RequirementCommitModel, current_source_head_id)
+    target_head_commit = db.get(RequirementCommitModel, current_target_head_id)
+    candidates = (
+        candidate_entries_from_commit(source_head_commit, db)
+        + candidate_entries_from_commit(target_head_commit, db)
+    )
+
     # 原子写目标工作区：先清空旧行（restore 只新增行），再恢复合并后完整模型。
     scrub_workspace(db, workspace.id)
     restore_workspace_from_state(db, workspace, merged_state)
+    inherited = inherit_confirmations(
+        db,
+        project_id=project_id,
+        workspace_id=workspace.id,
+        branch_public_id=target_branch.public_id,
+        normalized_state=merged_state,
+        candidates=candidates,
+    )
+    db.flush()
+    final_state = serialize_workspace(db, workspace)
 
     # 创建双父 merge commit（parent_order 0 = target head，1 = source head）。
-    state_json = to_deterministic_json(merged_state)
+    state_json = to_deterministic_json(final_state)
     state_hash = compute_state_hash(state_json)
     current_head = current_target_head_id
     merge_commit = RequirementCommitModel(
@@ -476,7 +569,10 @@ def perform_merge(
         state_hash=state_hash,
         schema_version=CURRENT_SCHEMA_VERSION,
         author_user_id=user_id,
-        summary_json=build_commit_summary(merged_state),
+        summary_json=build_metadata_summary(
+            build_commit_summary(final_state),
+            build_confirmation_entries(db, workspace.id, final_state),
+        ),
     )
     db.add(merge_commit)
     db.flush()
@@ -556,4 +652,6 @@ def perform_merge(
         status="merged",
         merged_commit_public_id=merge_commit.public_id,
         target_head_public_id=merge_commit.public_id,
+        source_workspace_dirty=source_workspace_dirty,
+        inherited_confirmation_count=len(inherited),
     )

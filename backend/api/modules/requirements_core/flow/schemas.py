@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic.alias_generators import to_camel
 
 from backend.api.base_schema import CamelModel
@@ -36,7 +36,7 @@ class FlowStepUpdateRequest(CamelModel):
 
 
 class FlowStepResponse(CamelModel):
-    model_config = ConfigDict(from_attributes=True)
+    model_config = ConfigDict(from_attributes=True, extra="allow")
 
     step_id: int
     flow_id: int
@@ -67,7 +67,7 @@ class FlowTransitionCreateRequest(CamelModel):
     semantic_tags: list[str] = Field(default_factory=list)
     rule_ids: list[int] = Field(default_factory=list)
     origin: str = Field(default="manual")
-    confirmation_status: str = Field(default="confirmed")
+    confirmation_status: str = Field(default="needs_confirmation")
 
 
 class FlowTransitionUpdateRequest(CamelModel):
@@ -89,7 +89,7 @@ class FlowTransitionUpdateRequest(CamelModel):
 
 
 class FlowTransitionResponse(CamelModel):
-    model_config = ConfigDict(from_attributes=True)
+    model_config = ConfigDict(from_attributes=True, extra="allow")
 
     id: int
     logical_uuid: str
@@ -108,6 +108,17 @@ class FlowTransitionResponse(CamelModel):
     rule_ids: list[int] = []
     created_at: datetime | None = None
     updated_at: datetime | None = None
+
+    @field_validator("created_at", "updated_at")
+    @classmethod
+    def _normalize_storage_time(cls, value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+        from backend.database.model import BEIJING_TZ
+
+        if value.tzinfo is None:
+            return value.replace(tzinfo=BEIJING_TZ)
+        return value.astimezone(BEIJING_TZ)
 
 
 class PathProjectionItem(CamelModel):
@@ -172,7 +183,7 @@ class FlowStepsReorderRequest(BaseModel):
 
 
 class FlowResponse(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+    model_config = ConfigDict(from_attributes=True, extra="allow")
 
     flow_id: int
     name: str

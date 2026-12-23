@@ -44,7 +44,10 @@ async def test_persist_perception_flow_draft_preserves_mixed_graph():
         )
         session.add(project)
         await session.flush()
-        branch = RequirementBranchModel(project_id=project.id, name="codex/characterization", created_by_user_id=1)
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
+        branch = RequirementBranchModel(project_id=project.id, name="codex/characterization", created_by_user_id=1, responsible_user_id=1)
         session.add(branch)
         await session.flush()
         workspace = BranchWorkspaceModel(project_id=project.id, branch_id=branch.id)

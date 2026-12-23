@@ -66,3 +66,45 @@ class GenerationAcceptRequest(CamelModel):
         default=None,
         description="期望的工作区版本/哈希，用于乐观锁校验",
     )
+
+
+# === A04: 类型化操作候选 ===
+
+class OperationsChoiceSubmitRequest(CamelModel):
+    """提交一项外部候选：类型化操作 + 基础修订 + 内容依据。"""
+    title: str = Field(..., min_length=1, description="候选标题")
+    rationale: str = Field(default="", description="候选理由")
+    operations: list[dict] = Field(..., description="类型化需求操作集合")
+    base_revision: int | None = Field(
+        default=None,
+        description="候选依据的模型修订；缺省时取目标工作区当前修订",
+    )
+    source: dict | None = Field(
+        default=None,
+        description="内容依据与来源：用户话语、代码观察、模型推断及执行人和连接",
+    )
+    assertions: list[dict] = Field(
+        default_factory=list,
+        description="候选的假设与未决项",
+    )
+    generation_type: str | None = Field(default=None, description="生成类型")
+    source_type: str | None = Field(default=None, description="候选来源类型")
+    source_id: str | None = Field(default=None, description="候选来源标识")
+    origin_endpoint: str | None = Field(default=None, description="候选来源入口")
+
+
+class OperationsChoicePreviewResponse(CamelModel):
+    """预览：差异、读写范围、结构验证与影响；预览前后模型不变。"""
+    choice_id: int
+    model_revision: int | None = None
+    base_revision: int | None = None
+    valid: bool = True
+    operations: list[dict] = Field(default_factory=list)
+    refs: dict[str, dict] = Field(default_factory=dict)
+    changes: list[dict] = Field(default_factory=list)
+    links: list[dict] = Field(default_factory=list)
+    impact: dict = Field(default_factory=dict)
+    read_scope: list[str] = Field(default_factory=list)
+    write_scope: list[str] = Field(default_factory=list)
+    assumptions: list[dict] = Field(default_factory=list)
+    pending: list[str] = Field(default_factory=list)

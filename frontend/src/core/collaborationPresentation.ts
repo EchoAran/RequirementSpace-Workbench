@@ -1,6 +1,7 @@
 import type { TFunction } from 'i18next';
 
 const SINGLE_TASK_TITLE_KEY = 'collaboration.taskTitles.singleConfirmation';
+const DIRECT_TASK_TITLE_KEY = 'collaboration.taskTitles.directConfirmation';
 const BATCH_TASK_TITLE_KEY = 'collaboration.taskTitles.batchConfirmation';
 const CONFLICT_TASK_TITLE_KEY = 'collaboration.taskTitles.resolveConflict';
 const CONFLICT_TASK_DESCRIPTION_KEY = 'collaboration.taskDescriptions.resolveConflict';
@@ -27,6 +28,13 @@ export function getCollaborationTaskTitle(task: any, t: TFunction): string {
 
   if (title === SINGLE_TASK_TITLE_KEY) {
     return t(SINGLE_TASK_TITLE_KEY, {
+      type: taskTargetType(task, t),
+      name: taskTargetName(task),
+    });
+  }
+
+  if (title === DIRECT_TASK_TITLE_KEY) {
+    return t(DIRECT_TASK_TITLE_KEY, {
       type: taskTargetType(task, t),
       name: taskTargetName(task),
     });

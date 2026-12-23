@@ -33,7 +33,21 @@ def capture_scope_state(scope) -> dict:
         "reason": scope.reason if scope else None,
         "positive_summary": scope.positive_summary if scope else None,
         "negative_summary": scope.negative_summary if scope else None,
+        "kano_category": scope.kano_category if scope else None,
+        "kano_category_name": scope.kano_category_name if scope else None,
     }
+
+
+def _picture_value(value: str) -> bytes | None:
+    """图片入参：None 表示本次不改动，空串表示清空，其余按 base64 解析。"""
+    if not value:
+        return None
+    from backend.services.binary_conversion_service import BinaryConversionError
+
+    try:
+        return BinaryConversionService.base64_to_bytes(value)
+    except BinaryConversionError as error:
+        raise ValueError("invalid_picture_base64") from error
 
 
 def normalize_scope_status(status: str) -> str:
@@ -64,8 +78,12 @@ def upsert_scope(
             workspace_id=workspace_id,
             status=normalized_status,
             reason=request.reason,
-            positive_summary=request.positive_summary,
-            negative_summary=request.negative_summary,
+            positive_summary=request.positive_summary or None,
+            negative_summary=request.negative_summary or None,
+            positive_picture=_picture_value(request.positive_picture_base64),
+            negative_picture=_picture_value(request.negative_picture_base64),
+            kano_category=request.kano_category or None,
+            kano_category_name=request.kano_category_name or None,
             confirmation_status=confirmation_status,
         )
         session.add(scope)
@@ -73,9 +91,17 @@ def upsert_scope(
     scope.status = normalized_status
     scope.reason = request.reason
     if request.positive_summary is not None:
-        scope.positive_summary = request.positive_summary
+        scope.positive_summary = request.positive_summary or None
     if request.negative_summary is not None:
-        scope.negative_summary = request.negative_summary
+        scope.negative_summary = request.negative_summary or None
+    if request.positive_picture_base64 is not None:
+        scope.positive_picture = _picture_value(request.positive_picture_base64)
+    if request.negative_picture_base64 is not None:
+        scope.negative_picture = _picture_value(request.negative_picture_base64)
+    if request.kano_category is not None:
+        scope.kano_category = request.kano_category or None
+    if request.kano_category_name is not None:
+        scope.kano_category_name = request.kano_category_name or None
     return scope
 
 

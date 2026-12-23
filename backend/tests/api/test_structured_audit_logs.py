@@ -65,6 +65,9 @@ async def test_structured_audit_logs_endpoints(test_db):
         )
         session.add(project)
         await session.flush()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
         # New-world invariant: every project owns a protected main branch and workspace.
         await session.run_sync(lambda s: create_initial_workspace(s, project))
         await session.commit()
@@ -188,6 +191,9 @@ async def test_actor_creation_audit_actor_user(test_db):
             user_requirements="Some initial contents."
         )
         session.add(project)
+        await session.flush()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
         await session.flush()
         # New-world invariant: every project owns a protected main branch and workspace.
         await session.run_sync(lambda s: create_initial_workspace(s, project))

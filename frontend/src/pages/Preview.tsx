@@ -36,6 +36,7 @@ import {
 import { useWorkspaceStore } from '@/store/useWorkspaceStore';
 import { workspaceApi } from '@/lib/api';
 import { useLocalStorageState } from '@/lib/useLocalStorageState';
+import { getPreviewReadiness } from '@/core/stageProgressText';
 import { withAuditActionTypeLabel } from '@/core/auditActionLabels';
 import { GlassSurface } from '@/components/ui/GlassSurface';
 
@@ -142,31 +143,11 @@ export function Preview() {
   const branchRefCurrent = useRef(branchRef);
   branchRefCurrent.current = branchRef;
 
-  const isWhatComplete = useMemo(() => {
-    const whatStage = stageProgress?.stages?.find((s: any) => s.stage === 'what');
-    if (stageProgress?.stages && whatStage) {
-      return Boolean(whatStage.unlocked && (whatStage.statusCode === 'ready' || whatStage.statusCode === 'ready_to_advance' || whatStage.content_complete || ((ir?.actors || []).length > 0 && (ir?.features || []).length > 0)));
-    }
-    return (ir?.actors || []).length > 0 && (ir?.features || []).length > 0;
-  }, [stageProgress, ir]);
-
-  const isHowComplete = useMemo(() => {
-    const howStage = stageProgress?.stages?.find((s: any) => s.stage === 'how');
-    if (stageProgress?.stages && howStage) {
-      return Boolean(howStage.unlocked && (howStage.statusCode === 'ready' || howStage.statusCode === 'ready_to_advance' || howStage.content_complete || ((ir?.flows || []).length > 0 && (ir?.businessObjects || []).length > 0)));
-    }
-    return (ir?.flows || []).length > 0 && (ir?.businessObjects || []).length > 0;
-  }, [stageProgress, ir]);
-
-  const isScopeComplete = useMemo(() => {
-    const scopeStage = stageProgress?.stages?.find((s: any) => s.stage === 'scope');
-    if (stageProgress?.stages && scopeStage) {
-      return Boolean(scopeStage.unlocked && (scopeStage.statusCode === 'ready' || scopeStage.statusCode === 'ready_to_advance' || scopeStage.content_complete || (ir?.features || []).some((f: any) => f.scope !== null && f.scope !== undefined)));
-    }
-    return (ir?.features || []).some((feature: any) => feature.scope !== null && feature.scope !== undefined);
-  }, [stageProgress, ir]);
-
-  const isPreviewReady = isWhatComplete && isHowComplete && isScopeComplete;
+  const previewReadiness = useMemo(() => getPreviewReadiness(stageProgress), [stageProgress]);
+  const isPreviewReady = previewReadiness.ready;
+  const isWhatComplete = previewReadiness.stageReady('what');
+  const isHowComplete = previewReadiness.stageReady('how');
+  const isScopeComplete = previewReadiness.stageReady('scope');
 
   useEffect(() => {
     window.dispatchEvent(new CustomEvent('prototype-preview-updated', { detail: {
@@ -797,7 +778,7 @@ export function Preview() {
     if (!window.confirm(t('preview.full.commitConfirm'))) return;
     try {
       setIsPostCommitCompiling(true);
-      await commitShadowDraft(activeShadowDraft.draftId);
+      await commitShadowDraft(activeShadowDraft.draftId, activeShadowDraft.branchName);
       showToast(t('preview.full.shadowMerged'));
     } catch (err) {
       setIsPostCommitCompiling(false);

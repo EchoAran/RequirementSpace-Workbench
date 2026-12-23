@@ -31,6 +31,8 @@ const mockTask = {
     description: 'Responsible for paying',
   },
   contentChanged: false,
+  workspaceBranch: 'feature/tasks',
+  modelRevision: 12,
 };
 
 describe('TaskDecisionModal', () => {
@@ -117,10 +119,16 @@ describe('TaskDecisionModal', () => {
     fireEvent.click(screen.getByText('通过'));
 
     await waitFor(() => {
-      expect(mockDecide).toHaveBeenCalledWith('proj-1', 42, {
-        decision: 'approve',
-        decisionNote: undefined,
-      });
+      expect(mockDecide).toHaveBeenCalledWith(
+        'proj-1',
+        42,
+        {
+          decision: 'approve',
+          decisionNote: undefined,
+        },
+        // 决策提交使用任务读取时的真实工作区与修订。
+        { branch: 'feature/tasks', revision: 12 }
+      );
       expect(onDecidedMock).toHaveBeenCalled();
     });
   });

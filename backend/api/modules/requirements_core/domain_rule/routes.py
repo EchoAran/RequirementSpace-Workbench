@@ -18,9 +18,18 @@ from backend.api.modules.requirements_core.domain_rule.schemas import (
     RuleLinkUpdateRequest,
     TargetRuleLinksUpdateRequest,
 )
+from backend.api.modules.requirements_core.application.single_operations import (
+    execute_typed_single_operation,
+)
+from backend.api.modules.requirements_core.application.operations import (
+    RequirementRef,
+    apply_requirement_operations,
+    stable_ref,
+)
 from backend.api.dependencies.version_control import reject_commit_write
 from backend.api.dependencies.version_control import map_branch_error
 from backend.api.modules.version_control.public import resolve_branch_context
+from backend.application.errors import ApplicationError
 from backend.database.database import get_session
 from backend.database.model import (
     DomainRuleModel,
@@ -106,12 +115,23 @@ async def replace_target_rule_links(
         session, owned_project.id, branch, user.id, require_write=True,
     )
     try:
-        await get_domain_rule_service().replace_target_rules(
-            session, owned_project.id, request.target_kind,
-            request.target_logical_uuid, request.rule_ids, ws_id,
+        return await execute_typed_single_operation(
+            session,
+            action="requirement.rule_link.replace",
+            project_id=owned_project.id,
+            project_public_id=project_id,
+            workspace_id=ws_id,
+            body=request.model_dump(mode="json") if request else {},
+            path={"project_id": project_id},
+            actor_user_id=user.id,
         )
     except ValueError as err:
         raise HTTPException(status_code=400, detail=str(err)) from err
+    except ApplicationError as err:
+        # 该端点合同把跨分支目标视为非法请求；真实修订冲突仍是各自的 409。
+        if err.code == "requirement_scope_mismatch":
+            raise HTTPException(status_code=400, detail=err.detail) from err
+        raise
 
 
 @router.get("", response_model=DomainRuleListResponse)
@@ -151,13 +171,16 @@ async def create_domain_rule(
     ws_id = await _resolve_ws_and_check_write(session, owned_project.id, branch, user.id, require_write=True)
     service = get_domain_rule_service()
     try:
-        rule = await service.create_rule(
-            session=session,
+        return await execute_typed_single_operation(
+            session,
+            action="requirement.rule.create",
             project_id=owned_project.id,
-            request=request,
+            project_public_id=project_id,
             workspace_id=ws_id,
+            body=request.model_dump(mode="json") if request else {},
+            path={"project_id": project_id},
+            actor_user_id=user.id,
         )
-        return _serialize_rule(rule)
     except ValueError as err:
         raise HTTPException(status_code=400, detail=str(err))
 
@@ -195,14 +218,16 @@ async def update_domain_rule(
     ws_id = await _resolve_ws_and_check_write(session, owned_project.id, branch, user.id, require_write=True)
     service = get_domain_rule_service()
     try:
-        rule = await service.update_rule(
-            session=session,
+        return await execute_typed_single_operation(
+            session,
+            action="requirement.rule.update",
             project_id=owned_project.id,
-            rule_id=rule_id,
-            request=request,
+            project_public_id=project_id,
             workspace_id=ws_id,
+            body=request.model_dump(mode="json") if request else {},
+            path={"project_id": project_id, "rule_id": rule_id},
+            actor_user_id=user.id,
         )
-        return _serialize_rule(rule)
     except ValueError as err:
         raise HTTPException(status_code=400, detail=str(err))
 
@@ -219,11 +244,16 @@ async def delete_domain_rule(
 ):
     """Delete a domain rule and its cascade links."""
     ws_id = await _resolve_ws_and_check_write(session, owned_project.id, branch, user.id, require_write=True)
-    service = get_domain_rule_service()
-    deleted = await service.delete_rule(session, owned_project.id, rule_id, ws_id)
-    if not deleted:
-        raise HTTPException(status_code=404, detail="Domain rule not found.")
-    return {"message": "Domain rule deleted successfully"}
+    return await execute_typed_single_operation(
+        session,
+        action="requirement.rule.delete",
+        project_id=owned_project.id,
+        workspace_id=ws_id,
+        project_public_id=project_id,
+        body={},
+        path={"project_id": project_id, "rule_id": rule_id},
+        actor_user_id=user.id,
+    )
 
 
 @router.post("/{rule_id}/links", response_model=RuleLinkResponse, status_code=201)
@@ -241,14 +271,16 @@ async def create_rule_link(
     ws_id = await _resolve_ws_and_check_write(session, owned_project.id, branch, user.id, require_write=True)
     service = get_domain_rule_service()
     try:
-        link = await service.create_link(
-            session=session,
+        return await execute_typed_single_operation(
+            session,
+            action="requirement.rule_link.create",
             project_id=owned_project.id,
-            rule_id=rule_id,
-            request=request,
+            project_public_id=project_id,
             workspace_id=ws_id,
+            body=request.model_dump(mode="json") if request else {},
+            path={"project_id": project_id, "rule_id": rule_id},
+            actor_user_id=user.id,
         )
-        return _serialize_link(link)
     except ValueError as err:
         raise HTTPException(status_code=400, detail=str(err))
 
@@ -266,17 +298,16 @@ async def delete_rule_link(
 ):
     """Delete a specific rule link."""
     ws_id = await _resolve_ws_and_check_write(session, owned_project.id, branch, user.id, require_write=True)
-    service = get_domain_rule_service()
-    deleted = await service.delete_link(
-        session=session,
+    return await execute_typed_single_operation(
+        session,
+        action="requirement.rule_link.delete",
         project_id=owned_project.id,
-        rule_id=rule_id,
-        link_id=link_id,
         workspace_id=ws_id,
+        project_public_id=project_id,
+        body={},
+        path={"project_id": project_id, "rule_id": rule_id, "link_id": link_id},
+        actor_user_id=user.id,
     )
-    if not deleted:
-        raise HTTPException(status_code=404, detail="Rule link not found.")
-    return {"message": "Rule link deleted successfully"}
 
 
 @router.patch("/{rule_id}/links/{link_id}", response_model=RuleLinkResponse)
@@ -300,14 +331,15 @@ async def update_rule_link(
         require_write=True,
     )
     try:
-        link = await get_domain_rule_service().update_link(
-            session=session,
+        return await execute_typed_single_operation(
+            session,
+            action="requirement.rule_link.update",
             project_id=owned_project.id,
-            rule_id=rule_id,
-            link_id=link_id,
-            request=request,
+            project_public_id=project_id,
             workspace_id=ws_id,
+            body=request.model_dump(mode="json") if request else {},
+            path={"project_id": project_id, "rule_id": rule_id, "link_id": link_id},
+            actor_user_id=user.id,
         )
-        return _serialize_link(link)
     except ValueError as err:
         raise HTTPException(status_code=400, detail=str(err))

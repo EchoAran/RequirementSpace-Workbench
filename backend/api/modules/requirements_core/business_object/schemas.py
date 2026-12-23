@@ -22,7 +22,7 @@ class BusinessObjectAttributeUpdateRequest(CamelModel):
 
 
 class BusinessObjectAttributeResponse(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+    model_config = ConfigDict(from_attributes=True, extra="allow")
 
     attribute_id: int
     business_object_id: int
@@ -46,7 +46,7 @@ class BusinessObjectUpdateRequest(CamelModel):
 
 
 class BusinessObjectResponse(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+    model_config = ConfigDict(from_attributes=True, extra="allow")
 
     business_object_id: int
     name: str

@@ -85,6 +85,9 @@ async def test_project_roles_and_permissions(test_db):
         p = ProjectModel(name="Test Collab", description="Desc", owner_user_id=owner_id, user_requirements="Reqs")
         session.add(p)
         await session.flush()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=p.id, user_id=p.owner_user_id, role="owner", status="active"))
+        await session.flush()
         # New-world invariant: every project owns a protected main branch and workspace.
         await session.run_sync(lambda s: create_initial_workspace(s, p))
         await session.commit()

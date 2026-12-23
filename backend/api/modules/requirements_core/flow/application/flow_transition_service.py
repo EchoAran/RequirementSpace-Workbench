@@ -7,9 +7,10 @@ for FlowTransition entities.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime
 
 from backend.application.errors import ApplicationError
+from backend.database.model import beijing_now
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -301,9 +302,28 @@ class FlowTransitionService:
                 "flow_transition_not_found", 404, detail="Flow transition not found"
             )
 
-        # Optimistic concurrency check
-        if request.last_seen_updated_at is not None:
-            if transition.updated_at and transition.updated_at != request.last_seen_updated_at:
+        # Optimistic concurrency check compares exact instants, not representations.
+        if request.last_seen_updated_at is not None and transition.updated_at is not None:
+            from backend.database.model import BEIJING_TZ
+
+            def _as_instant(value):
+                if isinstance(value, str):
+                    value = value.replace("Z", "+00:00")
+                    try:
+                        value = datetime.fromisoformat(value)
+                    except ValueError:
+                        return None
+                if value.tzinfo is None:
+                    return value.replace(tzinfo=BEIJING_TZ)
+                return value.astimezone(BEIJING_TZ)
+
+            current_instant = _as_instant(transition.updated_at)
+            last_seen_instant = _as_instant(request.last_seen_updated_at)
+            if (
+                current_instant is None
+                or last_seen_instant is None
+                or current_instant != last_seen_instant
+            ):
                 raise ApplicationError(
                     "flow_transition_conflict",
                     409,
@@ -377,7 +397,7 @@ class FlowTransitionService:
             except ValueError as exc:
                 raise ApplicationError("invalid_flow_transition", 400, detail=str(exc)) from exc
 
-        transition.updated_at = datetime.now(UTC)
+        transition.updated_at = beijing_now()
         await session.flush()
 
         await self._notify_stale(

@@ -5,16 +5,16 @@ import { GenerationConflictDialog } from './components/shared/GenerationConflict
 import GateCheckModal from './components/shared/GateCheckModal';
 import { useWorkspaceStore, getFriendlyErrorMessage } from './store/useWorkspaceStore';
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
-import { buildProjectRouteWithBranch, extractWorkspacePage } from './core/selectors';
+import { extractWorkspacePage } from './core/selectors';
 import { useAuthStore } from './store/useAuthStore';
 import { AuthGuard } from './components/auth/AuthGuard';
 import { GuestGuard } from './components/auth/GuestGuard';
 import { Lock, Loader2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { resolveLocalizedMessage, taskStatusTitleKey } from './core/localizedMessage';
-import { getStageCheckMessage } from './core/stageProgressText';
 import { BranchSwitchConfirmDialog } from './components/version-control/BranchSwitchConfirmDialog';
 import { CreateBranchDialog } from './components/version-control/CreateBranchDialog';
+import { ActivityStreamSync } from './components/shared/ActivityStreamSync';
 
 const Overview = lazy(() => import('./pages/Overview').then((module) => ({ default: module.Overview })));
 const WhatToDo = lazy(() => import('./pages/WhatToDo').then((module) => ({ default: module.WhatToDo })));
@@ -28,6 +28,8 @@ const Login = lazy(() => import('./pages/Login').then((module) => ({ default: mo
 const Register = lazy(() => import('./pages/Register').then((module) => ({ default: module.Register })));
 const AccountSettings = lazy(() => import('./pages/AccountSettings').then((module) => ({ default: module.AccountSettings })));
 const ProjectConfiguration = lazy(() => import('./pages/ProjectConfiguration').then((module) => ({ default: module.ProjectConfiguration })));
+const OAuthConsent = lazy(() => import('./pages/OAuthConsent').then((module) => ({ default: module.OAuthConsent })));
+const Connections = lazy(() => import('./pages/Connections').then((module) => ({ default: module.Connections })));
 
 function RouteFallback() {
   return (
@@ -59,6 +61,10 @@ function RouterStateSync() {
       document.title = `${t('auth.register.title')} - ${baseTitle}`;
     } else if (pathname === '/settings') {
       document.title = `${t('nav.settings')} - ${baseTitle}`;
+    } else if (pathname === '/connections') {
+      document.title = `${t('oauth.connections.title')} - ${baseTitle}`;
+    } else if (pathname === '/oauth/consent') {
+      document.title = `${t('oauth.consent.title')} - ${baseTitle}`;
     } else if (pathname === '/home') {
       document.title = baseTitle;
     } else {
@@ -134,12 +140,12 @@ function ProjectRouteBootstrap() {
     }
     if (urlBranch === branchRef && loadingBranch.current === null) return;
     if (loadingBranch.current === urlBranch) return;
-    if (editDirty && pendingBranchRef !== urlBranch) {
-      // 未保存编辑 + 未经确认的 URL 变化：回退到当前分支并等待确认。
-      setPendingBranchRef(urlBranch);
-      navigate(`?branch=${encodeURIComponent(branchRef)}`, { replace: true });
-      return;
-    }
+ if (editDirty) {
+ // 未保存编辑 + 未经确认的 URL 变化：回退到当前分支并等待确认。
+ if (pendingBranchRef !== urlBranch) setPendingBranchRef(urlBranch);
+ navigate(`?branch=${encodeURIComponent(branchRef)}`, { replace: true });
+ return;
+ }
     loadingBranch.current = urlBranch;
     void switchBranch(urlBranch).then((switched) => {
       if (loadingBranch.current !== urlBranch) return;
@@ -202,6 +208,7 @@ function WorkspaceShell() {
 
   return (
     <Layout>
+      <ActivityStreamSync />
       <div className="flex-1 flex flex-col w-full relative min-h-0">
         {isReadOnly && (
           <div className="flex items-center justify-between border-b border-indigo-100 bg-indigo-50/90 px-4 py-2 text-xs text-indigo-900 shadow-xs">
@@ -364,115 +371,6 @@ function GlobalGenerationConflictDialog() {
   );
 }
 
-function StageRouteGuard({ children, stage }: { children: React.ReactNode; stage: 'flow' | 'scope' }) {
-  const { t } = useTranslation();
-  const ir = useWorkspaceStore((s) => s.ir);
-  const navigate = useNavigate();
-
-  const stageProgress = useWorkspaceStore((s) => s.stageProgress);
-  const isLoading = useWorkspaceStore((s) => s.isLoading);
-
-  if (!stageProgress) {
-    return (
-      <div className="flex-1 flex items-center justify-center p-6 bg-slate-50 min-h-[80vh] w-full animate-in fade-in duration-300">
-        <div className="max-w-md w-full bg-white rounded-[28px] p-8 border border-slate-200 shadow-xl text-center space-y-4">
-          <div className="mx-auto h-8 w-8 rounded-full border-4 border-slate-200 border-t-indigo-500 animate-spin" />
-          <p className="text-xs text-slate-500 font-medium">{t('app.loadingStageProgress')}</p>
-        </div>
-      </div>
-    );
-  }
-
-  const whatStage = stageProgress.stages.find((s: any) => s.stage === 'what');
-  const howStage = stageProgress.stages.find((s: any) => s.stage === 'how');
-  const scopeStage = stageProgress.stages.find((s: any) => s.stage === 'scope');
-
-  let isUnlocked = false;
-  let prevStage: any = null;
-  let prevStageKey: 'what' | 'how' = 'what';
-  let prevStageRoute = '/what';
-  let targetAction: 'enter_how' | 'enter_scope' = 'enter_how';
-  let stageNameLabel = '';
-
-  if (stage === 'flow') {
-    isUnlocked = howStage ? howStage.unlocked : false;
-    prevStage = whatStage;
-    prevStageKey = 'what';
-    prevStageRoute = '/what';
-    targetAction = 'enter_how';
-    stageNameLabel = t('nav.flow');
-  } else if (stage === 'scope') {
-    isUnlocked = scopeStage ? scopeStage.unlocked : false;
-    prevStage = howStage;
-    prevStageKey = 'how';
-    prevStageRoute = '/flow';
-    targetAction = 'enter_scope';
-    stageNameLabel = t('nav.scope');
-  }
-
-  if (isUnlocked) {
-    return <>{children}</>;
-  }
-
-  const prevReady = prevStage?.statusCode === 'ready_to_advance';
-  const blockReason = getStageCheckMessage(prevStage?.failedChecks?.[0], t) || (
-    prevStageKey === 'what'
-      ? t('app.blockReasonWhat')
-      : t('app.blockReasonHow')
-  );
-
-  const handleTransition = () => {
-    useWorkspaceStore.getState().requestStageTransition(targetAction, { navigate });
-  };
-
-  const handleGoBack = () => {
-    const branchRef = useWorkspaceStore.getState().currentBranch?.public_id || useWorkspaceStore.getState().currentBranch?.name;
-    navigate(buildProjectRouteWithBranch(ir?.projectId, prevStageRoute as any, branchRef));
-  };
-
-  return (
-    <div className="flex-1 flex items-center justify-center p-6 bg-slate-50 min-h-[80vh] w-full">
-      <div className="max-w-md w-full bg-white rounded-3xl p-8 border border-slate-200 shadow-xl text-center space-y-6 animate-in fade-in duration-300">
-        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-indigo-50 text-indigo-500 text-xl font-bold">
-                <Lock className="h-4 w-4" />
-        </div>
-        <div className="space-y-2">
-          <h3 className="text-base font-black text-slate-800 tracking-tight">
-            {t('app.stageNotUnlocked', { stage: stageNameLabel })}
-          </h3>
-          <p className="text-xs text-slate-500 leading-relaxed">
-            {t('app.stageLockedDesc')}
-          </p>
-          <div className="text-left bg-slate-50 p-4 rounded-2xl border border-slate-100 space-y-1">
-            <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">{t('app.blockReasonLabel')}</span>
-            <p className="text-xs text-slate-700 leading-relaxed font-medium">
-              {blockReason}
-            </p>
-          </div>
-        </div>
-
-        <div className="flex flex-col gap-2 pt-2">
-          {prevReady && (
-            <button
-              onClick={handleTransition}
-              disabled={isLoading}
-              className="w-full py-3 px-4 bg-indigo-600 hover:bg-indigo-700 text-white rounded-2xl text-xs font-bold transition-all shadow-sm hover:shadow disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              {isLoading ? t('app.submittingUnlock') : t('app.applyUnlock')}
-            </button>
-          )}
-          <button
-            onClick={handleGoBack}
-            className="w-full py-3 px-4 border border-slate-200 hover:border-slate-300 text-slate-600 rounded-2xl text-xs font-bold transition-all bg-white hover:bg-slate-50"
-          >
-            {t('app.goBackToReadyStage')}
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 export function App() {
   const checkAuth = useAuthStore((s) => s.checkAuth);
 
@@ -496,6 +394,8 @@ export function App() {
         {/* Protected routes */}
         <Route path="/home" element={<AuthGuard><LazyRoute><Home /></LazyRoute></AuthGuard>} />
         <Route path="/settings" element={<AuthGuard><LazyRoute><AccountSettings /></LazyRoute></AuthGuard>} />
+        <Route path="/connections" element={<AuthGuard><LazyRoute><Connections /></LazyRoute></AuthGuard>} />
+        <Route path="/oauth/consent" element={<AuthGuard><LazyRoute><OAuthConsent /></LazyRoute></AuthGuard>} />
         <Route path="/onboarding" element={<AuthGuard><LazyRoute><ProjectOnboarding /></LazyRoute></AuthGuard>} />
         
         <Route path="/projects/:projectId" element={<AuthGuard><ProjectRouteBootstrap /></AuthGuard>}>
@@ -505,17 +405,13 @@ export function App() {
           <Route
             path="flow"
             element={
-              <StageRouteGuard stage="flow">
-                <LazyRoute><HowItWorks /></LazyRoute>
-              </StageRouteGuard>
+              <LazyRoute><HowItWorks /></LazyRoute>
             }
           />
           <Route
             path="scope"
             element={
-              <StageRouteGuard stage="scope">
-                <LazyRoute><ScopeAndDelivery /></LazyRoute>
-              </StageRouteGuard>
+              <LazyRoute><ScopeAndDelivery /></LazyRoute>
             }
           />
           <Route path="preview" element={<LazyRoute><Preview /></LazyRoute>} />

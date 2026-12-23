@@ -63,11 +63,11 @@ export function ConflictResolutionView({
 
   const loadPreview = useCallback(() => {
     setLoading(true);
-    workspaceApi.getMergePreview(projectId, mrRef)
+    workspaceApi.getMergePreview(projectId, mrRef, targetBranchName)
       .then(setPreview)
       .catch((e) => onError(e?.detail || e?.message || 'merge preview failed'))
       .finally(() => setLoading(false));
-  }, [projectId, mrRef, onError]);
+  }, [projectId, mrRef, targetBranchName, onError]);
 
   useEffect(() => {
     loadPreview();
@@ -99,7 +99,9 @@ export function ConflictResolutionView({
         merge_base_public_id: preview.merge_base_public_id,
         source_head_public_id: preview.source_head_public_id,
         target_head_public_id: preview.target_head_public_id,
-      });
+        target_model_revision: preview.target_model_revision,
+        policy_revision: preview.policy_revision,
+      }, targetBranchName, preview.target_model_revision);
       onMerged(result);
     } catch (e: any) {
       onError(e?.detail?.message || e?.detail || e?.message || 'merge failed');

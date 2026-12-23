@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { GitBranch, GitCommitHorizontal, GitFork, History, Plus, GitPullRequest, RotateCcw } from 'lucide-react';
+import { GitBranch, GitCommitHorizontal, GitFork, History, Plus, GitPullRequest, RotateCcw, UserRoundCog } from 'lucide-react';
 import { useWorkspaceStore } from '@/store/useWorkspaceStore';
-import { CommitSummary, DiffEntry } from '@/core/versionControl';
+import { BranchSummary, CommitSummary, DiffEntry } from '@/core/versionControl';
 import { SemanticDiffView } from '@/components/version-control/SemanticDiffView';
 import { CreateBranchDialog } from '@/components/version-control/CreateBranchDialog';
 import { MergeRequestView } from '@/components/version-control/MergeRequestView';
@@ -13,6 +13,7 @@ import { CommitGraph } from '@/components/version-control/CommitGraph';
 import { CompareSelector } from '@/components/version-control/CompareSelector';
 import { CommitDetailDialog } from '@/components/version-control/CommitDetailDialog';
 import { RevertCommitDialog } from '@/components/version-control/RevertCommitDialog';
+import { TransferBranchDialog } from '@/components/version-control/TransferBranchDialog';
 import { cn } from '@/lib/utils';
 
 /**
@@ -36,6 +37,7 @@ export function Repository() {
   const [showDiff, setShowDiff] = useState(false);
   const [showCommitDetail, setShowCommitDetail] = useState(false);
   const [showRevertDialog, setShowRevertDialog] = useState(false);
+  const [transferBranch, setTransferBranch] = useState<BranchSummary | null>(null);
   const params = new URLSearchParams(location.search);
   const showDiffParam = params.get('diff') === '1';
   const requestBranchSwitch = useWorkspaceStore((s) => s.requestBranchSwitch);
@@ -270,12 +272,12 @@ export function Repository() {
                     {(branches || []).map((branch) => {
                       const active = branch.public_id === currentBranch?.public_id;
                       return (
-                        <li key={branch.public_id}>
+                        <li key={branch.public_id} className="group flex items-center gap-1">
                           <button
                             type="button"
                             onClick={() => switchToBranch(branch.public_id)}
                             className={cn(
-                              'flex w-full items-center gap-2 px-3 py-2 text-left text-xs rounded-xl transition-colors',
+                              'flex min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left text-xs rounded-xl transition-colors',
                               active ? 'bg-indigo-50 text-indigo-700 font-bold' : 'text-slate-700 hover:bg-slate-50'
                             )}
                           >
@@ -283,6 +285,17 @@ export function Repository() {
                             <span className="min-w-0 flex-1 truncate font-medium">{branch.name}</span>
                             {branch.is_protected && <span className="rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-700">main</span>}
                           </button>
+                          {!branch.is_protected && (
+                            <button
+                              type="button"
+                              onClick={() => setTransferBranch(branch)}
+                              aria-label={t('versionControl.repository.transferBranch')}
+                              title={t('versionControl.repository.transferBranch')}
+                              className="shrink-0 rounded-lg p-1.5 text-slate-400 opacity-0 transition-colors hover:bg-indigo-50 hover:text-indigo-600 group-hover:opacity-100 focus:opacity-100"
+                            >
+                              <UserRoundCog className="h-3.5 w-3.5" />
+                            </button>
+                          )}
                         </li>
                       );
                     })}
@@ -438,6 +451,15 @@ export function Repository() {
               if (projectId) {
                 await useWorkspaceStore.getState().refreshWorkspace();
               }
+            }}
+          />
+          <TransferBranchDialog
+            projectId={projectId || ''}
+            branch={transferBranch}
+            open={transferBranch !== null}
+            onClose={() => setTransferBranch(null)}
+            onTransferred={() => {
+              void loadBranches();
             }}
           />
         </div>

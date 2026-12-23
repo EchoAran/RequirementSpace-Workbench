@@ -70,28 +70,34 @@ async def test_blank_project_creation_initializes_vc_immediately(vc_test_db):
     res = client.post(
         "/api/blank_projects",
         json={
-            "user_requirements": "Building a collaborative requirement workbench",
-            "project_name": "Instant VC Project",
-            "project_description": "Project with immediate VC initialization",
+            "name": "Instant VC Project",
+            "initial_intent": "Building a collaborative requirement workbench",
+            "description": "Project with immediate VC initialization",
         },
     )
     assert res.status_code == 200
     data = res.json()
     project_public_id = data["projectId"]
 
-    # 2. 立即查询分支列表
+    # 2. 立即查询分支列表：受保护 main + 创建者可写的任务分支
     branches_res = client.get(f"/api/projects/{project_public_id}/branches")
     assert branches_res.status_code == 200
     branches = branches_res.json()
-    assert len(branches) == 1
+    assert len(branches) == 2
 
-    main_branch = branches[0]
-    assert main_branch["name"] == "main"
+    main_branch = next(branch for branch in branches if branch["name"] == "main")
+    assert main_branch["public_id"] == data["mainBranchId"]
     assert main_branch["is_protected"] is True
     assert main_branch["is_default"] is True
     assert main_branch["head_commit_id"] is not None
     assert main_branch["head_commit_public_id"] is not None
     assert main_branch["permissions"]["can_write"] is False  # main is protected
+
+    editable_branch = next(
+        branch for branch in branches if branch["public_id"] == data["editableBranchId"]
+    )
+    assert editable_branch["name"] == data["editableBranchName"]
+    assert editable_branch["permissions"]["can_write"] is True
 
     # 3. 立即查询 Commit 列表
     commits_res = client.get(f"/api/projects/{project_public_id}/commits")
@@ -144,20 +150,31 @@ async def test_project_draft_confirm_initializes_vc_immediately(vc_test_db):
     assert confirm_res.status_code == 200
     project_public_id = confirm_res.json()["projectId"]
 
-    # 验证分支与基线
+    # 验证分支与基线：main 只保留原始意图与基线，生成内容落在任务分支
     branches_res = client.get(f"/api/projects/{project_public_id}/branches")
     assert branches_res.status_code == 200
     branches = branches_res.json()
-    assert len(branches) == 1
-    assert branches[0]["name"] == "main"
-    assert branches[0]["head_commit_public_id"] is not None
+    assert len(branches) == 2
+    main_branch = next(branch for branch in branches if branch["name"] == "main")
+    assert main_branch["head_commit_public_id"] is not None
+    editable_branch = next(
+        branch for branch in branches if branch["name"] == confirm_res.json()["editableBranchName"]
+    )
+    assert editable_branch["permissions"]["can_write"] is True
 
     commits_res = client.get(f"/api/projects/{project_public_id}/commits")
     assert commits_res.status_code == 200
     commits = commits_res.json()["commits"]
     assert len(commits) == 1
-    assert commits[0]["summary"]["actor_count"] == 1
-    assert commits[0]["summary"]["feature_count"] == 1
+    assert commits[0]["summary"]["actor_count"] == 0
+    assert commits[0]["summary"]["feature_count"] == 0
+
+    actors_res = client.get(
+        f"/api/projects/{project_public_id}/actors",
+        params={"branch": confirm_res.json()["editableBranchId"]},
+    )
+    assert actors_res.status_code == 200
+    assert [actor["name"] for actor in actors_res.json()] == ["Shopper"]
 
 
 @pytest.mark.asyncio
@@ -184,9 +201,9 @@ async def test_viewer_and_reviewer_cannot_create_branch_or_gain_write_permission
     res = client_owner.post(
         "/api/blank_projects",
         json={
-            "user_requirements": "Test roles project",
-            "project_name": "Roles Project",
-            "project_description": "Description",
+            "name": "Roles Project",
+            "initial_intent": "Test roles project",
+            "description": "Description",
         },
     )
     assert res.status_code == 200

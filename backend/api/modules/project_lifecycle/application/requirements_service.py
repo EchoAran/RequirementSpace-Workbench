@@ -190,24 +190,22 @@ class ProjectRequirementsService:
         if llm_result is None:
             raise ValueError("llm_refinement_failed")
 
-        # 6. 更新需求
-        ws_obj.user_requirements = llm_result
-        await session.flush()
+        # 6. 通过共同执行器写回目标工作区正文：修订、审计、事件与回执走同一套协议。
+        from backend.api.modules.requirements_core.public import (
+            apply_requirement_operations,
+        )
 
-        # 7. 插入审计日志
-        diff = {"user_requirements": {"before": current_requirements, "after": llm_result}}
-        await audit_service.record(
-            session=session,
+        outcome = await apply_requirement_operations(
+            session,
             project_id=project_id,
-            action_type="refine_user_requirements",
-            summary="通过LLM精炼优化用户需求文档",
-            target_type="workspace",
-            target_id=str(workspace_id),
+            workspace_id=workspace_id,
+            operations=[
+                {
+                    "op": "update",
+                    "kind": "project_intent",
+                    "fields": {"content": llm_result},
+                }
+            ],
             actor=actor,
-            diff=diff,
         )
-
-        return UserRequirementsResponse(
-            project_id=str(project.public_id),
-            user_requirements=llm_result,
-        )
+        return UserRequirementsResponse(**outcome.primary)

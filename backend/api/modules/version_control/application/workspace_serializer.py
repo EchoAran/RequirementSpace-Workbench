@@ -261,6 +261,8 @@ def _read_scopes(
     scopes = db.scalars(
         select(ScopeModel).where(ScopeModel.workspace_id == ws_id)
     ).all()
+    import base64
+
     dicts: list[dict[str, Any]] = []
     for sc in scopes:
         feat_uuid = feat_uuid_by_id.get(sc.feature_id)
@@ -273,6 +275,16 @@ def _read_scopes(
                 "status": sc.status,
                 "positive_summary": sc.positive_summary,
                 "negative_summary": sc.negative_summary,
+                "positive_picture": (
+                    base64.b64encode(sc.positive_picture).decode("ascii")
+                    if sc.positive_picture is not None
+                    else None
+                ),
+                "negative_picture": (
+                    base64.b64encode(sc.negative_picture).decode("ascii")
+                    if sc.negative_picture is not None
+                    else None
+                ),
                 "reason": sc.reason,
                 "kano_category": sc.kano_category,
                 "kano_category_name": sc.kano_category_name,

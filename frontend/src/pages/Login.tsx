@@ -35,8 +35,9 @@ export function Login() {
     setIsSubmitting(true);
     try {
       await login({ email: emailTrim, password });
-      const from = (location.state as any)?.from?.pathname || '/home';
-      navigate(from, { replace: true });
+      const from = (location.state as any)?.from;
+      const next = from?.pathname ? `${from.pathname}${from.search || ''}` : '/home';
+      navigate(next, { replace: true });
     } catch (err: any) {
       // Error handled by store
     } finally {

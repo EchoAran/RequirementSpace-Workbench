@@ -7,11 +7,15 @@ from backend.api.dependencies.llm import get_llm_context
 from backend.api.dependencies.ownership import require_owned_generative_draft
 from backend.api.modules.project_lifecycle.ports import get_project_creation_service
 from backend.api.modules.project_lifecycle.schemas.creation import (
-    ProjectCreationConfirmResponse,
     ProjectCreationDraftCreateRequest,
     ProjectCreationDraftDiscardResponse,
     ProjectCreationDraftResponse,
 )
+from backend.api.modules.project_lifecycle.schemas.provision import (
+    ProjectProvisionResponse,
+)
+from backend.application.errors import ApplicationError
+from backend.application.executor import ApplicationExecutor
 from backend.database.database import get_session
 from backend.database.model import GenerativeDraftModel, UserModel
 
@@ -97,18 +101,22 @@ async def regenerate_project_creation_draft(
 
 @router.post(
     "/{draft_id}/confirm",
-    response_model=ProjectCreationConfirmResponse,
+    response_model=ProjectProvisionResponse,
 )
 async def confirm_project_creation_draft(
     draft: GenerativeDraftModel = Depends(require_owned_generative_draft),
     session: AsyncSession = Depends(get_session),
 ):
     try:
-        return await get_project_creation_service().confirm_draft(
-            draft_id=draft.draft_id,
-            owner_user_id=draft.owner_user_id,
-            session=session,
+        result = await ApplicationExecutor(session).execute(
+            lambda: get_project_creation_service().confirm_draft(
+                draft_id=draft.draft_id,
+                session=session,
+            )
         )
+        return result
+    except ApplicationError:
+        raise
     except ValueError as error:
         if str(error) == "draft_not_found":
             raise HTTPException(

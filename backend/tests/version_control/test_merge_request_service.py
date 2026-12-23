@@ -394,6 +394,9 @@ def test_cross_project_branch_id_rejected(sync_db_session, seeded_vc_and_branche
     )
     sync_db_session.add(other_proj)
     sync_db_session.flush()
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    sync_db_session.add(_OwnerMember(project_id=other_proj.id, user_id=other_proj.owner_user_id, role="owner", status="active"))
+    sync_db_session.flush()
     initialize_project_version_control(sync_db_session, other_proj)
     sync_db_session.commit()
     other_branch = sync_db_session.scalars(

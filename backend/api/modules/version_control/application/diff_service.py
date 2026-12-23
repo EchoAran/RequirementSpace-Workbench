@@ -78,15 +78,22 @@ def _branch_info(
     kind: str,
     label: str,
     public_id: str | None = None,
+    *,
+    head_public_id: str | None = None,
+    workspace=None,
 ) -> DiffRefInfo:
-    """从分支对象构造 Diff 的 ref 元信息。"""
+    """从分支对象构造 ReadRef 元信息：明确实际读取的 HEAD 与工作区修订。"""
     return DiffRefInfo(
         kind=kind,
+        read_kind="branch_head" if kind == "branch" else "workspace",
         label=label,
         public_id=public_id,
         branch_ref=branch.public_id,
         branch_name=branch.name,
         branch_is_protected=bool(permissions.get("is_protected", False)),
+        workspace_id=getattr(workspace, "id", None),
+        model_revision=getattr(workspace, "model_revision", None),
+        branch_head_public_id=head_public_id,
     )
 
 
@@ -105,12 +112,19 @@ def resolve_state(
         state = json.loads(commit.state_json) if commit.state_json else _empty_state()
         info = DiffRefInfo(
             kind="commit",
+            read_kind="commit",
             label=f"commit {commit.public_id[:8]}",
             public_id=commit.public_id,
+            branch_head_public_id=commit.public_id,
         )
         return state, info
 
-    branch, workspace, permissions = resolve_branch_context(db, project_id, value)
+    try:
+        branch, workspace, permissions = resolve_branch_context(
+            db, project_id, value
+        )
+    except ValueError as error:
+        raise BranchNotFoundError(str(error)) from error
     if branch is None:
         raise BranchNotFoundError(f"Branch '{value}' not found in project {project_id}")
 
@@ -123,11 +137,18 @@ def resolve_state(
             branch, permissions, "branch",
             f"branch {branch.name} @ {head.public_id[:8]}",
             public_id=head.public_id if head else None,
+            head_public_id=head.public_id if head else None,
+            workspace=workspace,
         )
 
     # kind == "workspace"
     state = serialize_workspace(db, workspace) if workspace else _empty_state()
-    return state, _branch_info(branch, permissions, "workspace", f"branch {branch.name} 工作区")
+    head = db.get(RequirementCommitModel, branch.head_commit_id) if branch.head_commit_id else None
+    return state, _branch_info(
+        branch, permissions, "workspace", f"branch {branch.name} 工作区",
+        head_public_id=head.public_id if head else None,
+        workspace=workspace,
+    )
 
 
 def _resolve_base_state(
@@ -150,6 +171,7 @@ def _resolve_base_state(
         branch, permissions, "branch",
         f"branch {branch.name} @ {head.public_id[:8]}",
         public_id=head.public_id if head else None,
+        head_public_id=head.public_id if head else None,
     )
 
 
@@ -166,7 +188,12 @@ def _resolve_target_state(
     if branch is None:
         raise BranchNotFoundError(f"Branch '{branch_ref or 'main'}' not found in project {project_id}")
     state = serialize_workspace(db, workspace) if workspace else _empty_state()
-    return state, _branch_info(branch, permissions, "workspace", f"branch {branch.name} 工作区")
+    head = db.get(RequirementCommitModel, branch.head_commit_id) if branch.head_commit_id else None
+    return state, _branch_info(
+        branch, permissions, "workspace", f"branch {branch.name} 工作区",
+        head_public_id=head.public_id if head else None,
+        workspace=workspace,
+    )
 
 
 def get_diff(

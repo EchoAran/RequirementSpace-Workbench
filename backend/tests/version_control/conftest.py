@@ -90,6 +90,10 @@ def seeded_project(sync_db_session: Session) -> ProjectModel:
     )
     sync_db_session.add(project)
     sync_db_session.commit()
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    sync_db_session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+    sync_db_session.flush()
+    sync_db_session.commit()
     return project
 
 
@@ -120,6 +124,9 @@ def seeded_vc_project(sync_db_session: Session) -> SimpleNamespace:
         unlocked_stages="what,flow,scope",
     )
     sync_db_session.add(project)
+    sync_db_session.flush()
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    sync_db_session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
     sync_db_session.flush()
 
     main_branch, workspace = create_initial_workspace(sync_db_session, project)

@@ -49,7 +49,10 @@ async def seeded_project(db_session) -> tuple[ProjectModel, int]:
     )
     db_session.add(project)
     await db_session.flush()
-    branch = RequirementBranchModel(project_id=project.id, name="repair")
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    db_session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+    await db_session.flush()
+    branch = RequirementBranchModel(project_id=project.id, responsible_user_id=1, name="repair")
     db_session.add(branch)
     await db_session.flush()
     workspace = BranchWorkspaceModel(project_id=project.id, branch_id=branch.id, user_requirements=project.user_requirements, unlocked_stages=project.unlocked_stages)
@@ -111,7 +114,7 @@ async def test_actor_without_feature_solver(db_session, seeded_project):
 async def test_scenario_actor_consistency_solver(db_session, seeded_project):
     seeded_project, workspace_id = seeded_project
     # Setup: scenario, feature, actor (not in feature actors)
-    branch = RequirementBranchModel(project_id=seeded_project.id, name="repair-test")
+    branch = RequirementBranchModel(project_id=seeded_project.id, responsible_user_id=1, name="repair-test")
     db_session.add(branch)
     await db_session.flush()
     workspace = BranchWorkspaceModel(project_id=seeded_project.id, branch_id=branch.id)

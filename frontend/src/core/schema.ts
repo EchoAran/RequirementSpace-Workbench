@@ -358,6 +358,7 @@ export interface RequirementSpace {
   flows: FlowNode[];
   domainRules?: DomainRule[];
   kanoStatus?: 'missing' | 'generating' | 'draft_ready' | 'generated' | 'skipped' | 'failed';
+  kanoGenerationStatus?: 'generating' | 'draft_ready' | 'failed' | null;
   unlockedStages?: string[];
   statusCode?: 'not_started' | 'needs_attention' | 'has_issues' | 'scope_pending' | 'in_progress' | 'converged';
   status?: string;
@@ -556,13 +557,17 @@ export interface ProjectCreationDraft {
   }>;
 }
 
-export interface ProjectCreationConfirmResponse {
-  projectId?: string;
-  project_id: string;
-  projectName?: string;
-  project_name: string;
-  projectDescription?: string;
-  project_description: string;
+export interface ProjectProvisionResponse {
+  projectId: string;
+  projectName: string;
+  projectDescription: string;
+  mainBranchId: string;
+  initialCommitId: string;
+  editableBranchId: string;
+  editableBranchName: string;
+  modelRevision: number;
+  activityCursor: string | null;
+  viewLinks: Record<string, string>;
   message: string;
 }
 
@@ -610,45 +615,7 @@ export interface ProjectCreationChoiceGroup {
   choices: ProjectCreationChoiceItem[];
 }
 
-export interface ProjectCreationChoiceGroupDeferResponse {
-  projectId?: string;
-  project_id?: string;
-  projectName?: string;
-  project_name?: string;
-  projectDescription?: string;
-  project_description?: string;
-  choiceGroup?: GenerationChoiceGroup;
-  choice_group?: GenerationChoiceGroup;
-  message: string;
-}
 
-interface GenerationChoiceGroup {
-  id: number | string;
-  projectId: string;
-  status: string;
-  generationType?: string;
-  target?: any;
-  candidateCount?: number;
-  successCount?: number;
-  failureCount?: number;
-  statusDetail?: any;
-  choices: GenerationChoiceItem[];
-}
-
-interface GenerationChoiceItem {
-  id: number | string;
-  title: string;
-  rationale: string;
-  status: string;
-  draftType?: string;
-  applyMode?: string;
-  payload?: any;
-  preview?: any;
-  patch?: any;
-  comparisonSummary?: string;
-  score?: any;
-  error?: any;
-}
 
 export interface ProjectMember {
   memberId: number;
@@ -662,23 +629,21 @@ export interface ProjectMember {
 }
 
 export interface KnowledgeWorkspace {
-  id: number;
   public_id: string;
   publicId?: string;
+  project_public_id: string | null;
   scope: string;
   status: string;
-  projectId: number | null;
 }
 
 export interface KnowledgeDocument {
-  id: number;
   public_id: string;
-  workspace_id: number | null;
-  project_id: number | null;
-  owner_user_id: number;
+  workspace_public_id: string | null;
+  project_public_id: string | null;
   original_filename: string;
   content_type: string;
   file_size: number;
+  sha256: string;
   status: 'uploaded' | 'converting' | 'ready' | 'failed' | 'deleted';
   ai_enabled: boolean;
   error_message: string | null;

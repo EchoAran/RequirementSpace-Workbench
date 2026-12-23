@@ -251,6 +251,9 @@ def test_commit_queries_are_project_scoped(seeded_vc_project, sync_db_session):
     )
     sync_db_session.add(other_project)
     sync_db_session.flush()
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    sync_db_session.add(_OwnerMember(project_id=other_project.id, user_id=other_project.owner_user_id, role="owner", status="active"))
+    sync_db_session.flush()
     other_commit = RequirementCommitModel(
         project_id=other_project.id,
         message="other",

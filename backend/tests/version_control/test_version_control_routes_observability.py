@@ -72,7 +72,11 @@ def test_commit_head_changed_records_failure_audit(monkeypatch):
 
     resp = client.post(
         "/api/projects/p1/commits",
-        json={"message": "m", "expected_head_commit_public_id": "abc"},
+        json={
+            "message": "m",
+            "expected_head_commit_public_id": "abc",
+            "expected_model_revision": 1,
+        },
         params={"branch": "main"},
     )
     assert resp.status_code == 409
@@ -100,6 +104,8 @@ def test_merge_conflict_records_failure_audit(monkeypatch):
             "merge_base_public_id": "b",
             "source_head_public_id": "s",
             "target_head_public_id": "t",
+            "target_model_revision": 1,
+            "policy_revision": 1,
         },
     )
     assert resp.status_code == 409
@@ -125,6 +131,8 @@ def test_merge_blocked_records_failure_audit(monkeypatch):
             "merge_base_public_id": "b",
             "source_head_public_id": "s",
             "target_head_public_id": "t",
+            "target_model_revision": 1,
+            "policy_revision": 1,
         },
     )
     assert resp.status_code == 400

@@ -2,10 +2,9 @@ import {
   RequirementSpace,
   WorkspaceListItem,
   ProjectCreationDraft,
-  ProjectCreationConfirmResponse,
+  ProjectProvisionResponse,
   ProjectCreationDiscardResponse,
   ProjectCreationChoiceGroup,
-  ProjectCreationChoiceGroupDeferResponse,
   ProjectMember,
   KnowledgeWorkspace,
   KnowledgeDocument,
@@ -33,7 +32,7 @@ import {
   MergeRequestPayload,
   MergeResponse,
 } from '@/core/versionControl';
-import { http } from './http';
+import { http, primeRequestModelRevision } from './http';
 
 export const workspaceApi = {
   healthCheck: async () => {
@@ -112,8 +111,8 @@ export const workspaceApi = {
       confirmation_status: confirmationStatus,
     });
   },
-  createBlankProject: async (payload: { user_requirements: string; project_name?: string; project_description?: string; knowledge_workspace_id?: string }): Promise<ProjectCreationConfirmResponse> => {
-    return http.post<ProjectCreationConfirmResponse>('/blank_projects', payload);
+  createBlankProject: async (payload: { name: string; initial_intent: string; description?: string; initial_branch_name?: string; knowledge_refs?: string[] }): Promise<ProjectProvisionResponse> => {
+    return http.post<ProjectProvisionResponse>('/blank_projects', payload);
   },
   createProjectCreationDraft: async (payload: { user_requirements: string; project_name?: string; project_description?: string; knowledge_workspace_id?: string }): Promise<ProjectCreationDraft> => {
     return http.post<ProjectCreationDraft>('/project_creation_drafts', payload);
@@ -121,8 +120,8 @@ export const workspaceApi = {
   regenerateProjectCreationDraft: async (draftId: string, feedback?: string): Promise<ProjectCreationDraft> => {
     return http.post<ProjectCreationDraft>(`/project_creation_drafts/${draftId}/regenerate`, { user_feedback: feedback });
   },
-  confirmProjectCreationDraft: async (draftId: string): Promise<ProjectCreationConfirmResponse> => {
-    return http.post<ProjectCreationConfirmResponse>(`/project_creation_drafts/${draftId}/confirm`);
+  confirmProjectCreationDraft: async (draftId: string): Promise<ProjectProvisionResponse> => {
+    return http.post<ProjectProvisionResponse>(`/project_creation_drafts/${draftId}/confirm`);
   },
   discardProjectCreationDraft: async (draftId: string): Promise<ProjectCreationDiscardResponse> => {
     return http.delete<ProjectCreationDiscardResponse>(`/project_creation_drafts/${draftId}`);
@@ -130,8 +129,21 @@ export const workspaceApi = {
   createActor: async (projectId: string, payload: { name: string; description: string }) => {
     return http.post<any>(`/projects/${projectId}/actors`, payload);
   },
-  updateActor: async (projectId: string, actorId: number, payload: { name?: string; description?: string; last_seen_updated_at?: string }) => {
-    return http.put<any>(`/projects/${projectId}/actors/${actorId}`, payload);
+  updateActor: async (
+    projectId: string,
+    actorId: number,
+    payload: { name?: string; description?: string; last_seen_updated_at?: string },
+    branch?: string,
+    modelRevision?: number | null,
+  ) => {
+    return http.putWithRevision<any>(`/projects/${projectId}/actors/${actorId}`, payload, {
+      params: branch ? { branch } : undefined,
+      revisionTarget: {
+        project: projectId,
+        branch,
+        ...(modelRevision !== undefined ? { revision: modelRevision } : {}),
+      },
+    });
   },
   deleteActor: async (projectId: string, actorId: number) => {
     return http.delete<any>(`/projects/${projectId}/actors/${actorId}`);
@@ -139,8 +151,26 @@ export const workspaceApi = {
   createFeature: async (projectId: string, payload: { name: string; description: string; parent_id: number | null }) => {
     return http.post<any>(`/projects/${projectId}/features`, payload);
   },
-  updateFeature: async (projectId: string, featureId: number, payload: { name?: string; description?: string; actor_ids?: number[]; last_seen_updated_at?: string }) => {
-    return http.put<any>(`/projects/${projectId}/features/${featureId}`, payload);
+  updateFeature: async (
+    projectId: string,
+    featureId: number,
+    payload: {
+      name?: string;
+      description?: string;
+      actor_ids?: number[];
+      last_seen_updated_at?: string;
+    },
+    branch?: string,
+    modelRevision?: number | null,
+  ) => {
+    return http.putWithRevision<any>(`/projects/${projectId}/features/${featureId}`, payload, {
+      params: branch ? { branch } : undefined,
+      revisionTarget: {
+        project: projectId,
+        branch,
+        ...(modelRevision !== undefined ? { revision: modelRevision } : {}),
+      },
+    });
   },
   deleteFeature: async (projectId: string, featureId: number) => {
     return http.delete<any>(`/projects/${projectId}/features/${featureId}`);
@@ -154,11 +184,46 @@ export const workspaceApi = {
   deleteScenario: async (projectId: string, scenarioId: number) => {
     return http.delete<any>(`/projects/${projectId}/scenarios/${scenarioId}`);
   },
-  createAcceptanceCriterion: async (projectId: string, scenarioId: number, payload: { content: string; position?: number }) => {
-    return http.post<any>(`/projects/${projectId}/scenarios/${scenarioId}/acceptance_criteria`, payload);
+  createAcceptanceCriterion: async (
+    projectId: string,
+    scenarioId: number,
+    payload: { content: string; position?: number },
+    branch?: string,
+    modelRevision?: number | null,
+  ) => {
+    return http.postWithRevision<any>(
+      `/projects/${projectId}/scenarios/${scenarioId}/acceptance_criteria`,
+      payload,
+      {
+        params: branch ? { branch } : undefined,
+        revisionTarget: {
+          project: projectId,
+          branch,
+          ...(modelRevision !== undefined ? { revision: modelRevision } : {}),
+        },
+      },
+    );
   },
-  updateAcceptanceCriterion: async (projectId: string, scenarioId: number, acId: number, payload: { content: string; last_seen_updated_at?: string }) => {
-    return http.put<any>(`/projects/${projectId}/scenarios/${scenarioId}/acceptance_criteria/${acId}`, payload);
+  updateAcceptanceCriterion: async (
+    projectId: string,
+    scenarioId: number,
+    acId: number,
+    payload: { content: string; last_seen_updated_at?: string },
+    branch?: string,
+    modelRevision?: number | null,
+  ) => {
+    return http.putWithRevision<any>(
+      `/projects/${projectId}/scenarios/${scenarioId}/acceptance_criteria/${acId}`,
+      payload,
+      {
+        params: branch ? { branch } : undefined,
+        revisionTarget: {
+          project: projectId,
+          branch,
+          ...(modelRevision !== undefined ? { revision: modelRevision } : {}),
+        },
+      },
+    );
   },
   deleteAcceptanceCriterion: async (projectId: string, scenarioId: number, acId: number) => {
     return http.delete<any>(`/projects/${projectId}/scenarios/${scenarioId}/acceptance_criteria/${acId}`);
@@ -402,8 +467,8 @@ export const workspaceApi = {
   rediagnoseNextSuggestion: async (projectId: string, stage: string, branch?: string): Promise<any> => {
     return http.post<any>(`/projects/${projectId}/next-suggestion/rediagnose${branch ? `?branch=${encodeURIComponent(branch)}` : ''}`, { stage });
   },
-  getRediagnoseStatus: async (projectId: string, stage: string, branch?: string): Promise<any> => {
-    return http.get<any>(`/projects/${projectId}/next-suggestion/rediagnose/status`, { stage, branch });
+  getRediagnoseStatus: async (projectId: string, stage: string, branch?: string, executionRef?: string): Promise<any> => {
+    return http.get<any>(`/projects/${projectId}/next-suggestion/rediagnose/status`, { stage, branch, execution_ref: executionRef });
   },
   createSlotFillingDraft: async (projectId: string, perceptionJobId: number, fillerKind: string): Promise<any> => {
     const kind = fillerKind === 'ac' || fillerKind === 'acceptanceCriteria' || fillerKind === 'acceptance_criterion'
@@ -414,8 +479,12 @@ export const workspaceApi = {
       perception_job_id: perceptionJobId,
     });
   },
-  confirmSlotFillingDraft: async (draftId: string): Promise<any> => {
-    return http.post<any>(`/perception_slot_filling_drafts/${draftId}/confirm`);
+  confirmSlotFillingDraft: async (draftId: string, projectId: string, draftBranch: string): Promise<any> => {
+    // 确认写入草稿工作区：查询参数与修订缓存都绑定草稿分支。
+    return http.post<any>(`/perception_slot_filling_drafts/${draftId}/confirm`, undefined, {
+      params: { branch: draftBranch },
+      revisionTarget: { project: projectId, branch: draftBranch },
+    });
   },
   discardSlotFillingDraft: async (draftId: string): Promise<any> => {
     return http.delete<any>(`/perception_slot_filling_drafts/${draftId}`);
@@ -458,6 +527,9 @@ export const workspaceApi = {
   rejectChoice: async (projectId: string, choiceId: number, branch?: string): Promise<any> => {
     return http.post<any>(`/projects/${projectId}/choices/${choiceId}/reject`, undefined, { params: { branch } });
   },
+  previewChoice: async (projectId: string, choiceId: number, branch?: string): Promise<any> => {
+    return http.post<any>(`/projects/${projectId}/choices/${choiceId}/preview`, undefined, { params: { branch } });
+  },
   regenerateChoiceGroup: async (projectId: string, groupId: number, feedback?: string): Promise<any> => {
     const query = feedback ? `?feedback=${encodeURIComponent(feedback)}` : '';
     return http.post<any>(`/projects/${projectId}/choice_groups/${groupId}/regenerate${query}`);
@@ -492,9 +564,10 @@ export const workspaceApi = {
       params: branch ? { branch } : undefined,
     });
   },
-  commitShadowDraft: async (projectId: string, draftId: string, branch?: string): Promise<any> => {
+  commitShadowDraft: async (projectId: string, draftId: string, draftBranch: string): Promise<any> => {
+    // 提交写入草稿自身工作区：修订与响应缓存绑定草稿分支。
     return http.post<any>(`/projects/${projectId}/preview-shadow-drafts/${draftId}/commit`, undefined, {
-      params: branch ? { branch } : undefined,
+      revisionTarget: { project: projectId, branch: draftBranch },
     });
   },
   regenerateShadowDraft: async (projectId: string, draftId: string, feedback?: string, branch?: string): Promise<any> => {
@@ -588,8 +661,8 @@ export const workspaceApi = {
     return http.get<ProjectCreationChoiceGroup[]>('/project_creation_choice_groups', { status: 'open' });
   },
 
-  acceptProjectCreationChoice: async (groupId: string, choiceId: string): Promise<ProjectCreationConfirmResponse> => {
-    return http.post<ProjectCreationConfirmResponse>(
+  acceptProjectCreationChoice: async (groupId: string, choiceId: string): Promise<ProjectProvisionResponse> => {
+    return http.post<ProjectProvisionResponse>(
       `/project_creation_choice_groups/${groupId}/choices/${choiceId}/accept`
     );
   },
@@ -600,8 +673,8 @@ export const workspaceApi = {
     );
   },
 
-  deferProjectCreationChoiceGroup: async (groupId: string): Promise<ProjectCreationChoiceGroupDeferResponse> => {
-    return http.post<ProjectCreationChoiceGroupDeferResponse>(
+  deferProjectCreationChoiceGroup: async (groupId: string): Promise<ProjectProvisionResponse> => {
+    return http.post<ProjectProvisionResponse>(
       `/project_creation_choice_groups/${groupId}/defer`
     );
   },
@@ -646,6 +719,7 @@ export const workspaceApi = {
       createdByUserId?: number;
       targetType?: string;
       targetId?: string;
+      branch?: string;
     }
   ): Promise<any[]> => {
     return http.get<any[]>(`/projects/${projectId}/tasks`, params);
@@ -666,13 +740,27 @@ export const workspaceApi = {
 
   decideTask: async (
     projectId: string,
-    taskId: number,
+    taskId: number | string,
     payload: {
       decision: string;
       decisionNote?: string;
+    },
+    target?: {
+      branch?: string | null;
+      revision?: number | null;
     }
   ): Promise<any> => {
-    return http.patch<any>(`/projects/${projectId}/tasks/${taskId}/decision`, payload);
+    // 任务可能属于其它项目工作区：提交带任务读取时解析出的真实分支与修订。
+    return http.patch<any>(`/projects/${projectId}/tasks/${taskId}/decision`, payload, {
+      revisionTarget: target
+        ? {
+            project: projectId,
+            branch: target.branch ?? undefined,
+            // 读取时没有解析出修订就不带修订，不能用查看分支的缓存顶替。
+            revision: target.revision ?? null,
+          }
+        : undefined,
+    });
   },
 
   cancelTask: async (
@@ -697,9 +785,13 @@ export const workspaceApi = {
   },
 
   getProjectConfirmationSummary: async (
-    projectId: string
+    projectId: string,
+    params?: { branch?: string }
   ): Promise<any> => {
-    return http.get<any>(`/projects/${projectId}/confirmation-summary`);
+    return http.get<any>(
+      `/projects/${projectId}/confirmation-summary`,
+      params
+    );
   },
 
   listNotifications: async (): Promise<any[]> => {
@@ -815,6 +907,15 @@ export const workspaceApi = {
   getBranchDetail: async (projectId: string, branchRef: string): Promise<BranchSummary> => {
     return http.get<BranchSummary>(`/projects/${projectId}/branches/${branchRef}`);
   },
+  transferBranchResponsibility: async (
+    projectId: string,
+    branchRef: string,
+    responsibleUserId: number
+  ): Promise<BranchSummary> => {
+    return http.patch<BranchSummary>(`/projects/${projectId}/branches/${branchRef}/responsible`, {
+      responsible_user_id: responsibleUserId,
+    });
+  },
   listCommits: async (
     projectId: string,
     params?: { branch?: string; all?: boolean; limit?: number; offset?: number }
@@ -902,11 +1003,42 @@ export const workspaceApi = {
   reopenMrComment: async (projectId: string, mrRef: string, commentId: number): Promise<MergeCommentResponse> => {
     return http.post<MergeCommentResponse>(`/projects/${projectId}/merge-requests/${mrRef}/comments/${commentId}/reopen`);
   },
-  getMergePreview: async (projectId: string, mrRef: string): Promise<MergePreviewResponse> => {
-    return http.get<MergePreviewResponse>(`/projects/${projectId}/merge-requests/${mrRef}/merge-preview`);
+  getMergePreview: async (
+    projectId: string,
+    mrRef: string,
+    targetBranch?: string,
+  ): Promise<MergePreviewResponse> => {
+    const preview = await http.get<MergePreviewResponse>(
+      `/projects/${projectId}/merge-requests/${mrRef}/merge-preview`,
+    );
+    // 合入写目标分支：预览返回的目标工作区修订就是合入前置版本。目标从未水合时
+    // 也从这里取得依据，不用当前查看分支的修订代替。两个合入入口共用本路径。
+    if (targetBranch && typeof preview?.target_model_revision === 'number') {
+      primeRequestModelRevision(projectId, targetBranch, preview.target_model_revision);
+    }
+    return preview;
   },
-  performMerge: async (projectId: string, mrRef: string, payload: MergeRequestPayload): Promise<MergeResponse> => {
-    return http.post<MergeResponse>(`/projects/${projectId}/merge-requests/${mrRef}/merge`, payload);
+  performMerge: async (
+    projectId: string,
+    mrRef: string,
+    payload: MergeRequestPayload,
+    targetBranch: string,
+    targetModelRevision?: number | null,
+  ): Promise<MergeResponse> => {
+    // 合入写入 MR 目标分支：前置版本用本次预览同时给出的目标修订随请求显式携带，
+    // 不从按分支共享的缓存取值。目标在预览后已推进时服务端返回 409，客户端不重试。
+    return http.post<MergeResponse>(
+      `/projects/${projectId}/merge-requests/${mrRef}/merge`,
+      payload,
+      {
+        revisionTarget: {
+          project: projectId,
+          branch: targetBranch,
+          // 预览没有给出目标修订时显式不带修订，由服务端拒绝，不用缓存代替。
+          revision: targetModelRevision ?? null,
+        },
+      },
+    );
   },
 };
 

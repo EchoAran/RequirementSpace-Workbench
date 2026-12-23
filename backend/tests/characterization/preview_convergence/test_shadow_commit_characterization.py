@@ -6,6 +6,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from backend.tests.support.operations import create_branch_with_initialization
+from backend.application.actions import SHADOW_DRAFT_COMMIT
+from backend.application.operations import prepare_application_operation
 from backend.api.modules.preview_convergence.application.prototype_generation import (
     PrototypeGenerationService,
 )
@@ -61,6 +63,9 @@ async def _add_project(
         kano_status="pending",
     )
     session.add(project)
+    await session.flush()
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
     await session.flush()
 
     def _seed_workspace(sync_session):
@@ -217,6 +222,15 @@ async def test_commit_preserves_topological_order_and_prototype_id_mapping(db_se
     )
     service = PreviewShadowConvergenceService()
 
+    workspace = await db_session.get(BranchWorkspaceModel, workspace_id)
+    await prepare_application_operation(
+        db_session,
+        action=SHADOW_DRAFT_COMMIT,
+        actor_user_id=project.owner_user_id,
+        project_public_id=project.public_id,
+        resources={"draft_id": draft.draft_id},
+        expected_model_revision=workspace.model_revision,
+    )
     with patch(
         "backend.api.modules.preview_convergence.ports.get_prototype_generation_service",
         return_value=prototype_service,
@@ -295,7 +309,9 @@ async def test_commit_preserves_topological_order_and_prototype_id_mapping(db_se
     assert main_state["scopes"] == []
     assert draft.status == "committed"
     assert project.kano_status == "generated"
-    assert project.unlocked_stages == "what,how,scope"
+    # Shadow preview commit writes requirement content but never formally advances stages.
+    assert project.unlocked_stages == ""
+    assert (await db_session.get(BranchWorkspaceModel, workspace_id)).unlocked_stages == ""
     prototype_service.generate_preview.assert_awaited_once_with(
         project_id=project.id,
         force_regenerate=True,

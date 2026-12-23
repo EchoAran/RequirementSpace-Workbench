@@ -56,9 +56,9 @@ def test_project_crud_contract_flow(crud_test_db):
 
     # 1. Create a blank project
     create_payload = {
-        "user_requirements": "Test PRD requirements",
-        "project_name": "Test Project",
-        "project_description": "Test Description"
+        "name": "Test Project",
+        "initial_intent": "Test PRD requirements",
+        "description": "Test Description"
     }
     response = client.post("/api/blank_projects", json=create_payload)
     assert response.status_code == 200

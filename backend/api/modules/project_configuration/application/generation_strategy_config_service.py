@@ -204,8 +204,7 @@ class GenerationStrategyConfigService:
             )
             session.add(db_config)
 
-        await session.commit()
-        await session.refresh(db_config)
+        await session.flush()
 
         strategies_list = [
             GenerationStrategyItemSchema(**strategy)
@@ -273,4 +272,4 @@ class GenerationStrategyConfigService:
             db_config.enabled = True
             db_config.candidate_count = 2
             db_config.strategies = DEFAULT_STRATEGIES
-        await session.commit()
+        await session.flush()

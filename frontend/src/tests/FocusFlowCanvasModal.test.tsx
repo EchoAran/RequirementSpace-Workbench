@@ -144,6 +144,8 @@ describe('FocusFlowCanvasModal Component', () => {
     expect(conditionInput.value).toBe('payment.status == "SUCCESS"');
     expect(defaultCheckbox.checked).toBe(false);
     expect(tagsInput.value).toBe('happy_path');
+    // 流程转移没有独立的明确确认动作：不能提供可编辑的确认状态控件。
+    expect(screen.queryByTestId('transition-status-select')).toBeNull();
 
     // Rule 10 should be checked, Rule 20 should be unchecked
     const rule10 = screen.getByTestId('rule-checkbox-10') as HTMLInputElement;
@@ -208,7 +210,6 @@ describe('FocusFlowCanvasModal Component', () => {
       conditionText: 'status == "PAID"',
       isDefault: true,
       semanticTags: ['happy_path'],
-      confirmationStatus: 'confirmed',
       ruleIds: [10, 20],
     });
   });

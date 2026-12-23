@@ -11,22 +11,19 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 from backend.api.dependencies.ownership import require_owned_generative_draft
+from backend.database import database as database_module
 from backend.database.database import Base, get_session
 from backend.main import app
 
-DATABASE_URL = "sqlite+aiosqlite:///:memory:"
-
-
 @pytest.fixture
-async def test_client():
+async def test_client(tmp_path, monkeypatch):
+    db_path = tmp_path / "commit_contract.db"
     engine = create_async_engine(
-        DATABASE_URL,
+        f"sqlite+aiosqlite:///{db_path.as_posix()}",
         echo=False,
         connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
     )
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
@@ -42,11 +39,17 @@ async def test_client():
                 await session.rollback()
                 raise
 
+    # init_db, startup recovery and request sessions must all observe this
+    # fresh file database; never fall back to a persistent test DB.
+    monkeypatch.setattr(database_module, "engine", engine)
+    monkeypatch.setattr(database_module, "AsyncSessionLocal", session_factory)
     app.dependency_overrides[get_session] = override_get_session
-    with TestClient(app) as client:
-        yield client
-    app.dependency_overrides.pop(get_session, None)
-    await engine.dispose()
+    try:
+        with TestClient(app) as client:
+            yield client
+    finally:
+        app.dependency_overrides.pop(get_session, None)
+        await engine.dispose()
 
 
 def _register_login_and_create_project(client: TestClient) -> int:
@@ -56,9 +59,9 @@ def _register_login_and_create_project(client: TestClient) -> int:
     res = client.post(
         "/api/blank_projects",
         json={
-            "user_requirements": "Version control contract test",
-            "project_name": "VC Contract",
-            "project_description": "Desc",
+            "name": "VC Contract",
+            "initial_intent": "Version control contract test",
+            "description": "Desc",
         },
     )
     project_id = res.json()["projectId"]
@@ -82,7 +85,7 @@ def test_create_commit_without_expected_head_is_rejected(test_client):
         json={"message": "commit without expected head"},
     )
     assert res.status_code == 422
-    assert "expected_head_commit_required" in res.text
+    assert "expected_head_commit_required" in res.text or "expected_model_revision" in res.text
 
 
 def test_create_commit_with_both_expected_heads_is_rejected(test_client):

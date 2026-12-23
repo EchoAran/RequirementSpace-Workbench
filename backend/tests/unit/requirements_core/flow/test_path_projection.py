@@ -242,9 +242,12 @@ async def test_path_projection_service_workspace_scoping():
         project = ProjectModel(owner_user_id=1, name="P1", description="", user_requirements="")
         session.add(project)
         await session.flush()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
 
-        b1 = RequirementBranchModel(project_id=project.id, name="b1")
-        b2 = RequirementBranchModel(project_id=project.id, name="b2")
+        b1 = RequirementBranchModel(project_id=project.id, responsible_user_id=1, name="b1")
+        b2 = RequirementBranchModel(project_id=project.id, responsible_user_id=1, name="b2")
         session.add_all([b1, b2])
         await session.flush()
 

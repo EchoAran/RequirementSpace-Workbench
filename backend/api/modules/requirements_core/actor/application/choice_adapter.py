@@ -60,7 +60,7 @@ class ActorGenerationChoiceAdapter(BaseGenerationChoiceAdapter):
         )
 
     async def apply_candidate(self, payload: dict, session: AsyncSession, **kwargs) -> dict:
-        """Persist actor payload to ActorModel, clearing existing actors first (overwrite)."""
+        """按声明的 overwrite 语义把参与者候选编译成同一组类型化操作。"""
         project_id = payload.get("project_id")
         workspace_id = kwargs["workspace_id"]
 
@@ -69,20 +69,25 @@ class ActorGenerationChoiceAdapter(BaseGenerationChoiceAdapter):
         existing = await session.execute(stmt)
         existing_actors = existing.scalars().all()
 
-        # UX-6: delete existing actors (overwrite mode)
-        for actor in existing_actors:
-            await session.delete(actor)
-        await session.flush()
-        # Persist new actors
-        for item in payload.get("actors", []):
-            session.add(ActorModel(
-                project_id=project_id,
-                workspace_id=workspace_id,
-                name=item["actor_name"],
-                description=item.get("actor_description", ""),
-                confirmation_status="ai_assumption",
-            ))
-        await session.flush()
+        from backend.api.modules.requirements_core.application.generation_operations import (
+            ACTOR_OVERWRITE,
+            actor_draft_operations,
+        )
+        from backend.api.modules.requirements_core.application.operations import (
+            apply_requirement_operations,
+        )
+
+        await apply_requirement_operations(
+            session,
+            project_id=project_id,
+            workspace_id=workspace_id,
+            operations=actor_draft_operations(
+                payload,
+                existing_logical_uuids=[actor.logical_uuid for actor in existing_actors],
+                behavior=ACTOR_OVERWRITE,
+            ),
+            confirmation_status="ai_assumption",
+        )
 
         # Invalidate perception jobs
         from backend.api.modules.requirements_core.public import get_notifier

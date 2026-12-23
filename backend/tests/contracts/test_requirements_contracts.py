@@ -1,3 +1,4 @@
+import asyncio
 import os
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -20,6 +21,9 @@ from backend.database.model import (
     FeatureRelationModel,
     FlowStepModel,
     FlowTransitionModel,
+    GenerativeDraftModel,
+    ProjectModel,
+    UserModel,
 )
 from backend.main import app
 from backend.tests.support.revision_client import SyncRevisionClient
@@ -109,9 +113,9 @@ def _register_login_and_create_project(raw_client, req_test_db=None):
     client._client.post("/api/auth/login", json=login_payload)
 
     create_payload = {
-        "user_requirements": "Requirements info",
-        "project_name": "Test project",
-        "project_description": "Desc"
+        "name": "Test project",
+        "initial_intent": "Requirements info",
+        "description": "Desc"
     }
     res = client._client.post("/api/blank_projects", json=create_payload)
     project_id = res.json()["projectId"]
@@ -877,6 +881,28 @@ async def test_node_status_supports_attribute_and_flow_step(req_test_db):
 def test_actor_generation_draft_contracts(mock_service, req_test_db):
     client = BranchTestClient(TestClient(app))
     project_id = _register_login_and_create_project(client, req_test_db)
+
+    async def _seed_draft():
+        # 确认入口的目标来自草稿所属项目与请求分支：共同协议在路由依赖之前读取真实草稿行。
+        async with req_test_db() as session:
+            project_row = await session.scalar(
+                select(ProjectModel).where(ProjectModel.public_id == project_id)
+            )
+            user_row = await session.scalar(
+                select(UserModel).where(UserModel.email == "test_user@example.com")
+            )
+            session.add(
+                GenerativeDraftModel(
+                    draft_id="draft-123",
+                    project_id=project_row.id,
+                    draft_type="actor",
+                    payload={},
+                    owner_user_id=user_row.id,
+                )
+            )
+            await session.commit()
+
+    asyncio.run(_seed_draft())
 
     # 1. Create Draft
     mock_service.create_draft = AsyncMock(return_value={

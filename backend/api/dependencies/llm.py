@@ -5,7 +5,11 @@ from fastapi import Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.dependencies.auth import get_current_user
-from backend.api.modules.auth_account.public import LLMConfigService
+from backend.api.modules.auth_account.public import (
+    LLMConfigService,
+    user_llm_context,
+)
+from backend.application.errors import ApplicationError
 from backend.core.llm_context import LLMRequestContext, current_llm_context
 from backend.core.locale import resolve_effective_locale
 from backend.database.database import get_session
@@ -23,48 +27,55 @@ async def llm_context_manager(
 ) -> AsyncIterator[LLMRequestContext | None]:
     """Context manager to resolve user LLM configuration and set request context."""
     try:
-        config_data = await llm_config_service.resolve_for_user(user.id, session, project_id=project_id)
-    except ValueError as e:
-        err_msg = str(e)
-        if err_msg in ("llm_config_required", "server_llm_config_not_configured"):
-            if not require_config:
-                yield None
-                return
-            raise HTTPException(status_code=409, detail=err_msg)
-        raise HTTPException(status_code=400, detail=err_msg)
+        async with user_llm_context(
+            session,
+            user_id=user.id,
+            project_id=project_id,
+            require_config=require_config,
+            config_service=llm_config_service,
+            account_loaded=True,
+            preferred_locale=getattr(user, "preferred_locale", None),
+        ) as llm_context:
+            yield llm_context
+    except ApplicationError as error:
+        raise HTTPException(
+            status_code=error.status_code,
+            detail=str(error.detail),
+        ) from error
 
-    api_url = config_data.get("api_url")
-    api_key = config_data.get("api_key")
-    model_name = config_data.get("model_name")
 
-    if not api_url or not api_key or not model_name:
-        if not require_config:
-            yield None
-            return
-        raise HTTPException(status_code=409, detail="llm_config_required")
+@asynccontextmanager
+async def content_locale_context(
+    user: UserModel,
+    session: AsyncSession,
+    project_id: int | None = None,
+) -> AsyncIterator[LLMRequestContext]:
+    """只解析内容语言并设置上下文，不要求模型配置。
 
+    纯序列化读取（如 Markdown 导出）不调用模型，不应因缺少模型配置失败；但仍需
+    项目/用户的有效内容语言来决定本地化文本。
+    """
     project_content_locale = None
     if project_id:
         from sqlalchemy import select
 
         from backend.database.model import ProjectModel
-        stmt = select(ProjectModel.content_locale).where(ProjectModel.id == project_id)
-        res = await session.execute(stmt)
-        project_content_locale = res.scalar_one_or_none()
 
+        result = await session.execute(
+            select(ProjectModel.content_locale).where(ProjectModel.id == project_id)
+        )
+        project_content_locale = result.scalar_one_or_none()
     effective_content_locale, content_locale_source = resolve_effective_locale(
         project_content_locale,
         getattr(user, "preferred_locale", None),
     )
-
     ctx = LLMRequestContext(
-        api_url=api_url,
-        api_key=api_key,
-        model_name=model_name,
+        api_url="",
+        api_key="",
+        model_name="",
         content_locale=effective_content_locale,
         content_locale_source=content_locale_source,
     )
-
     token = current_llm_context.set(ctx)
     try:
         yield ctx

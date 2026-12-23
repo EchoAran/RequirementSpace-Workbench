@@ -89,6 +89,8 @@ class PerceptionSlotFillingDraftResponse(CamelModel):
     project_id: str
     perception_job_id: int
     filler_kind: str
+    # 草稿所属工作区分支（写入目标），供客户端绑定修订缓存。
+    branch_name: str | None = None
     actors: list[PerceptionSlotFilledActorPreview] = []
     features: list[PerceptionSlotFilledFeaturePreview] = []
     scenarios: list[PerceptionSlotFilledScenarioPreview] = []

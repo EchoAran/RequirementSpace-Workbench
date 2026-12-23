@@ -1,5 +1,6 @@
 from backend.api.modules.diagnosis_quality.public import FindingService
 
+from .activity import stage_has_content
 from .checks import (
     how_stage_checks,
     scope_stage_checks,
@@ -65,14 +66,7 @@ def _stage_failed_checks(stage: str, data: StageProgressData) -> list[dict]:
 
 
 def _stage_not_started(stage: str, data: StageProgressData) -> bool:
-    return {
-        "what": not data.what.actor_ids,
-        "how": (
-            not data.how.flow_ids
-            and not data.how.business_objects
-        ),
-        "scope": not data.scoped_feature_ids,
-    }[stage]
+    return not stage_has_content(stage, data)
 
 
 def _build_stage(
@@ -85,18 +79,20 @@ def _build_stage(
     next_stage_unlocked = _is_next_stage_unlocked(stage, data.unlocked_stages)
     failed_checks = _stage_failed_checks(stage, data)
     content_complete = not failed_checks
+    has_content = stage_has_content(stage, data)
     latest_job = data.latest_jobs.get(stage)
+    kano_generation_status = data.kano_generation_status if stage == "scope" else None
     analysis_running = (
         latest_job is not None
         and latest_job.status in ("running", "pending")
-    )
+    ) or kano_generation_status == "generating"
     status_code = stage_status(
         unlocked,
         next_stage_unlocked,
         bool(gate_findings),
         content_complete,
         analysis_running,
-        _stage_not_started(stage, data),
+        not has_content,
     )
     return {
         "stage": stage,
@@ -104,6 +100,7 @@ def _build_stage(
         "status_label": f"stageProgress.status.{status_code}",
         "content_complete": content_complete,
         "unlocked": unlocked,
+        "has_content": has_content,
         "transition_available": status_code == "ready_to_advance",
         "next_action": stage_next_action(
             stage,
@@ -115,6 +112,7 @@ def _build_stage(
         "analysis_status": stage_analysis_status(
             latest_job,
             analysis_running,
+            kano_generation_status,
         ),
     }
 
@@ -159,10 +157,21 @@ async def get_stage_progress(
     session,
     workspace_id: int,
 ) -> dict:
+    from backend.core.stage_gates.stage_gate_evaluator import StageGateEvaluator
+
     data = await load_stage_progress_data(project_id, session, workspace_id)
     findings_by_stage = await _load_gate_findings(project_id, session, workspace_id)
+    preview_gates = await StageGateEvaluator().evaluate_gates(
+        project_id,
+        session,
+        workspace_id,
+    )
     return {
         "project_id": public_project_id,
+        "preview_ready": all(preview_gates.values()),
+        "preview_unready_stages": [
+            stage for stage in STAGES_ORDER if not preview_gates[stage]
+        ],
         "stages": [
             _build_stage(
                 stage,

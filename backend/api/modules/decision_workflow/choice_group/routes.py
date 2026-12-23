@@ -24,11 +24,19 @@ from backend.api.modules.decision_workflow.choice_group.schemas import (
     ChoiceGroupResponse,
     GenerationAcceptRequest,
     GenerationChoiceGroupCreateRequest,
+    OperationsChoicePreviewResponse,
+    OperationsChoiceSubmitRequest,
 )
 from backend.application.access import resolve_branch_access
 from backend.application.context import Principal
 from backend.application.errors import ApplicationError
 from backend.application.executor import ApplicationExecutor
+from backend.application.operations import OperationReplay
+from backend.application.requirement_candidates import (
+    OperationsCandidateRequest,
+    preview_operations_candidate,
+    submit_operations_candidate,
+)
 from backend.database.database import get_session
 from backend.database.model import ChoiceGroupModel, ChoiceModel, UserModel
 
@@ -114,17 +122,25 @@ async def accept_choice(
     )
 
     try:
-        await choice_commands.resolve_accept_target(session, principal, request)
-        async with llm_context_manager(user, session, project_id=owned_project.id):
+        target = await choice_commands.resolve_accept_target(session, principal, request)
+        if target.apply_mode == "patch":
+            # 问题修复补丁按既有合同仍要求工作台模型配置。
+            async with llm_context_manager(user, session, project_id=owned_project.id):
+                result = await ApplicationExecutor(session).execute(
+                    lambda: choice_commands.accept_choice(session, principal, request)
+                )
+        else:
+            # 候选应用与候选生成分开：operations 与已生成内容都只按各自合同落库。
             result = await ApplicationExecutor(session).execute(
                 lambda: choice_commands.accept_choice(session, principal, request)
             )
         return ChoiceActionResponse.model_validate(result)
+    except OperationReplay:
+        # 同键重发命中已成功回执：交回全局处理器返回原始响应，不改成 500。
+        raise
     except ApplicationError:
         raise
     except HTTPException:
-        raise
-    except ApplicationError:
         raise
     except Exception as error:
         raise HTTPException(
@@ -206,6 +222,103 @@ async def discard_choice_group(
             status_code=500,
             detail=f"Failed to discard choice group: {error}",
         )
+
+
+# ═══════════════════════════════════════════
+# A04: 类型化操作候选
+# ═══════════════════════════════════════════
+
+@router.post(
+    "/api/projects/{project_id}/choice_groups/operations",
+    response_model=ChoiceGroupResponse,
+)
+async def submit_operations_choice_group(
+    project_id: str,
+    body: OperationsChoiceSubmitRequest,
+    branch: str | None = Query(None),
+    user: UserModel = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+    commit_guard: None = Depends(reject_commit_write),
+):
+    """保存一项外部候选：记录类型化操作、基础修订与内容依据，不改动模型。"""
+    owned_project = await require_project_editor(project_id, user, session)
+    ws_id = await _resolve_choice_workspace(
+        session, owned_project.id, branch, user.id, require_write=True
+    )
+    try:
+        group = await ApplicationExecutor(session).execute(
+            lambda: submit_operations_candidate(
+                session,
+                project_id=owned_project.id,
+                workspace_id=ws_id,
+                request=OperationsCandidateRequest(
+                    title=body.title,
+                    rationale=body.rationale,
+                    operations=body.operations,
+                    base_revision=body.base_revision,
+                    source=body.source,
+                    assertions=body.assertions,
+                    generation_type=body.generation_type,
+                    source_type=body.source_type,
+                    source_id=body.source_id,
+                    origin_endpoint=body.origin_endpoint,
+                ),
+            )
+        )
+        return await choice_service.get_choice_group(
+            owned_project.id, group.id, session, ws_id
+        )
+    except ApplicationError:
+        raise
+    except Exception as error:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to submit operations candidate: {error}",
+        )
+
+
+@router.get(
+    "/api/projects/{project_id}/choice_groups/{group_id}",
+    response_model=ChoiceGroupResponse,
+)
+async def get_choice_group(
+    project_id: str,
+    group_id: int,
+    branch: str | None = Query(None),
+    user: UserModel = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+    commit_guard: None = Depends(reject_commit_write),
+):
+    """读取单个候选组：Web 与应用读到同一份候选内容。"""
+    owned_project = await require_project_member(project_id, user, session)
+    ws_id = await _resolve_choice_workspace(session, owned_project.id, branch, user.id)
+    return await choice_service.get_choice_group(
+        owned_project.id, group_id, session, ws_id
+    )
+
+
+@router.post(
+    "/api/projects/{project_id}/choices/{choice_id}/preview",
+    response_model=OperationsChoicePreviewResponse,
+)
+async def preview_operations_choice(
+    project_id: str,
+    choice_id: int,
+    branch: str | None = Query(None),
+    user: UserModel = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+    commit_guard: None = Depends(reject_commit_write),
+):
+    """试运行候选操作：返回差异、读写范围、结构验证与影响；模型保持不变。"""
+    owned_project = await require_project_member(project_id, user, session)
+    ws_id = await _resolve_choice_workspace(session, owned_project.id, branch, user.id)
+    result = await preview_operations_candidate(
+        session,
+        project_id=owned_project.id,
+        workspace_id=ws_id,
+        choice_id=choice_id,
+    )
+    return OperationsChoicePreviewResponse.model_validate(result)
 
 
 # ═══════════════════════════════════════════

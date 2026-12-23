@@ -52,21 +52,6 @@ class ProjectCreationChoiceItem(CamelModel):
     strategy_label: str | None = None
 
 
-class ProjectCreationChoiceAcceptResponse(CamelModel):
-    project_id: str
-    project_name: str
-    project_description: str
-    message: str = "project_created"
-
-
 class ProjectCreationChoiceGroupDiscardResponse(CamelModel):
     message: str = "choice_group_discarded"
     group_id: str
-
-
-class ProjectCreationChoiceGroupDeferResponse(CamelModel):
-    project_id: str
-    project_name: str
-    project_description: str
-    choice_group: ChoiceGroupResponse
-    message: str = "project_created_with_deferred_choice_group"

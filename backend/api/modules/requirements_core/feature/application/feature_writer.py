@@ -31,19 +31,23 @@ async def create_feature_parent_relation(
     parent_id: int | None,
     child_id: int,
     workspace_id: int,
+    *,
+    position: int | None = None,
 ) -> None:
     if parent_id is None:
         return
-    result = await session.execute(select(func.max(FeatureRelationModel.position)).where(
-            FeatureRelationModel.parent_feature_id == parent_id
-        ))
-    maximum = result.scalar()
+    if position is None:
+        result = await session.execute(select(func.max(FeatureRelationModel.position)).where(
+                FeatureRelationModel.parent_feature_id == parent_id
+            ))
+        maximum = result.scalar()
+        position = 0 if maximum is None else maximum + 1
     session.add(
         FeatureRelationModel(
             workspace_id=workspace_id,
             parent_feature_id=parent_id,
             child_feature_id=child_id,
-            position=0 if maximum is None else maximum + 1,
+            position=position,
         )
     )
     await session.flush()

@@ -36,7 +36,7 @@ async def sqlite_factory():
     async with factory() as session:
         session.add(ProjectModel(id=1, public_id="project", name="Project", description="", user_requirements="", owner_user_id=1))
         await session.flush()
-        session.add(RequirementBranchModel(id=1, project_id=1, name="test", is_protected=False, created_by_user_id=1))
+        session.add(RequirementBranchModel(id=1, project_id=1, name="test", is_protected=False, created_by_user_id=1, responsible_user_id=1))
         await session.flush()
         session.add(BranchWorkspaceModel(id=1, project_id=1, branch_id=1))
         await session.flush()

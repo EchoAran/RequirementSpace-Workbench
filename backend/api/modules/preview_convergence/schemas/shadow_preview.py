@@ -10,6 +10,8 @@ class PreviewShadowDraftResponse(CamelModel):
     shadow_summary: dict[str, int] = {}
     prototype_preview: PrototypePreviewResponse | None = None
     shadow_snapshot_json: dict | None = None
+    # 草稿所属工作区分支（写入目标），供客户端绑定修订缓存。
+    branch_name: str | None = None
     error_message: str | None = None
     current_progress: int | None = None
     current_step_label: str | None = None

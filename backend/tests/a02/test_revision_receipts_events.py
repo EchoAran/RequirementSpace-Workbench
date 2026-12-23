@@ -108,9 +108,9 @@ async def create_project(client: AsyncClient, name: str) -> str:
     response = await client.post(
         "/api/blank_projects",
         json={
-            "user_requirements": f"{name} requirements",
-            "project_name": name,
-            "project_description": f"{name} description",
+            "name": name,
+            "initial_intent": f"{name} requirements",
+            "description": f"{name} description",
         },
     )
     assert response.status_code == 200, response.text
@@ -382,6 +382,7 @@ async def test_head_commit_change_does_not_bump_model_revision(env):
         json={
             "message": "snapshot without model change",
             "expected_head_commit_public_id": head_public_id,
+            "expected_model_revision": 1,
         },
     )
     assert commit.status_code == 201, commit.text
@@ -856,7 +857,8 @@ async def test_model_write_without_expected_revision_is_rejected(env):
         audit_types = list(
             (await session.execute(select(AuditLogModel.action_type))).scalars()
         )
-    assert audit_types == ["create_branch"]
+    # A03 起建项本身也写审计：provisioned 在前，随后是分支创建。
+    assert audit_types == ["project_provisioned", "create_branch"]
 
 
 async def prepare_node_status(
@@ -1245,3 +1247,150 @@ async def test_branch_public_id_and_name_share_idempotency_namespace(env):
     )
     assert after_rename.model_revision == 2
     assert await count(env.factory, OperationReceiptModel) == 1
+
+
+async def test_lifecycle_replay_recovers_identity_after_object_disappears(env):
+    client, owner_id, project_public_id, state = await _start(
+        env, 0, "lifecycle-identity", "lifecycle-branch"
+    )
+
+    rename_url = f"/api/projects/{project_public_id}/branches/lifecycle-branch"
+    rename_headers = {"Idempotency-Key": "a02-lifecycle-rename"}
+    rename_body = {"name": "lifecycle-renamed"}
+    renamed = await client.patch(rename_url, headers=rename_headers, json=rename_body)
+    assert renamed.status_code == 200, renamed.text
+
+    # 名字别名已不存在：按回执中的规范身份恢复目标后重放，而不是 404。
+    replayed_rename = await client.patch(
+        rename_url, headers=rename_headers, json=rename_body
+    )
+    assert replayed_rename.status_code == 200, replayed_rename.text
+    assert replayed_rename.json() == renamed.json()
+
+    delete_url = f"/api/projects/{project_public_id}/branches/lifecycle-renamed"
+    delete_headers = {"Idempotency-Key": "a02-lifecycle-delete"}
+    deleted = await client.delete(delete_url, headers=delete_headers)
+    assert deleted.status_code == 200, deleted.text
+
+    # 对象彻底消失后，同一请求仍命中回执，不重新执行删除。
+    replayed_delete = await client.delete(delete_url, headers=delete_headers)
+    assert replayed_delete.status_code == 200, replayed_delete.text
+    assert replayed_delete.json() == deleted.json()
+
+    other_project = await create_project(client, "Other project for lifecycle replay")
+    for method, alias, headers, payload in (
+        ("PATCH", "lifecycle-branch", rename_headers, rename_body),
+        ("DELETE", "lifecycle-renamed", delete_headers, None),
+    ):
+        unrelated = await client.request(
+            method,
+            f"/api/projects/{other_project}/branches/{alias}",
+            headers=headers,
+            json=payload,
+        )
+        assert unrelated.status_code == 404, unrelated.text
+
+    async with env.factory() as session:
+        receipts = list(
+            (
+                await session.execute(
+                    select(OperationReceiptModel).order_by(OperationReceiptModel.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        delete_audits = (
+            await session.execute(
+                select(func.count())
+                .select_from(AuditLogModel)
+                .where(AuditLogModel.action_type == "delete_branch")
+            )
+        ).scalar_one()
+        remaining = (
+            await session.execute(
+                select(RequirementBranchModel.status).where(
+                    RequirementBranchModel.public_id == state.branch_public_id
+                )
+            )
+        ).scalar_one()
+
+    assert len(receipts) == 2
+    assert delete_audits == 1
+    assert remaining == "deleted"
+    # 回执保存请求别名与当时的归属事实；规范资源范围仍是不可变的 public_id。
+    assert [receipt.resource_alias for receipt in receipts] == [
+        "lifecycle-branch",
+        "lifecycle-renamed",
+    ]
+    assert all(
+        receipt.resource_owner_user_id == owner_id for receipt in receipts
+    )
+    assert receipts[0].resource_scope == (
+        f"project={project_public_id};branch={state.branch_public_id}"
+    )
+
+    # A06 生命周期删除保留稳定名称与历史，新分支使用新名称。
+    recreated = await create_branch(client, project_public_id, "lifecycle-recreated")
+    assert recreated["public_id"] != state.branch_public_id
+    recreated_url = (
+        f"/api/projects/{project_public_id}/branches/{recreated['public_id']}"
+    )
+    deleted_again = await client.delete(
+        recreated_url, headers={"Idempotency-Key": "a02-lifecycle-recreated"}
+    )
+    assert deleted_again.status_code == 200, deleted_again.text
+    assert await count(env.factory, OperationReceiptModel) == 3
+
+
+@pytest.mark.parametrize("branch_creator", [True, False])
+async def test_deleted_branch_public_id_replay_checks_current_role(env, branch_creator):
+    owner, _, project, _ = await _start(env, 0, "deleted-branch", "seed-branch")
+    member = env.make_client()
+    member_id = await register(member, "deleted-branch-admin@example.com")
+    members_url = f"/api/projects/{project}/members"
+    added = await owner.post(
+        members_url,
+        json={"email": "deleted-branch-admin@example.com", "role": "admin"},
+    )
+    assert added.status_code == 200, added.text
+    branch = await create_branch(member if branch_creator else owner, project, "deleted")
+    branch_id = branch["public_id"]
+    url = f"/api/projects/{project}/branches/{branch_id}"
+    key = "a02-deleted-public-id"
+    headers = {"Idempotency-Key": key}
+    deleted = await member.delete(url, headers=headers)
+    assert deleted.status_code == 200, deleted.text
+    demoted = await owner.patch(
+        f"{members_url}/{added.json()['memberId']}",
+        json={"role": "editor", "status": "active"},
+    )
+    assert demoted.status_code == 200, demoted.text
+    event_count = await count(env.factory, ActivityEventModel)
+    audit_count = await count(env.factory, AuditLogModel)
+
+    replayed = await member.delete(url, headers=headers)
+    async with env.factory() as session:
+        expected_error = OperationReplay if branch_creator else ApplicationError
+        with pytest.raises(expected_error) as direct:
+            await prepare_application_operation(
+                session,
+                action="branch.delete",
+                actor_user_id=member_id,
+                project_public_id=project,
+                resources={"branch_ref": branch_id.upper()},
+                idempotency_key=key,
+            )
+    if branch_creator:
+        assert replayed.status_code == 200, replayed.text
+        assert replayed.json() == deleted.json()
+        assert json.loads(direct.value.body) == deleted.json()
+    else:
+        assert replayed.status_code == 403, replayed.text
+        assert direct.value.code == "branch_action_forbidden"
+    missing = await member.delete(url, headers={"Idempotency-Key": "new-key"})
+    # A06 lifecycle deletion keeps the row; non-responsible current role is denied
+    # before resolving the deleted public id.
+    assert missing.status_code == (404 if branch_creator else 403), missing.text
+    assert await count(env.factory, ActivityEventModel) == event_count
+    assert await count(env.factory, AuditLogModel) == audit_count

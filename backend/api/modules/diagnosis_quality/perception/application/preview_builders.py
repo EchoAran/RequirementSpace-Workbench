@@ -577,6 +577,9 @@ class PerceptionPreviewBuilder:
             "project_id": draft_payload["project_id"],
             "perception_job_id": draft_payload["perception_job_id"],
             "filler_kind": draft_payload["filler_kind"],
+            # 草稿真实工作区分支：客户端据此绑定修订缓存，而不是当前查看分支。
+            # 草稿创建时才确定分支，预览阶段该键可能尚未写入。
+            "branch_name": draft_payload.get("branch_name"),
             "actors": draft_payload.get("actors", []),
             "features": draft_payload.get("features", []),
             "scenarios": draft_payload.get("scenarios", []),

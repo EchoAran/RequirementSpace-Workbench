@@ -160,7 +160,7 @@ def test_rule_and_transition_aggregate_survives_copy_and_restore(
         name="p7-copy",
         head_commit_id=seeded_vc_project.main_branch.head_commit_id,
         source_commit_id=seeded_vc_project.main_branch.head_commit_id,
-        created_by_user_id=seeded_vc_project.user.id,
+        created_by_user_id=seeded_vc_project.user.id, responsible_user_id=seeded_vc_project.user.id,
     )
     sync_db_session.add(target_branch)
     sync_db_session.flush()

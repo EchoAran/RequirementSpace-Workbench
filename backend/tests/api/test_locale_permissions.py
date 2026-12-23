@@ -61,6 +61,10 @@ async def test_project_config_permission_dependencies(temp_db):
         )
         session.add(project)
         await session.commit()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
+        await session.commit()
 
         # 3. Create project memberships (excluding owner, which is auto-created)
         m_admin = ProjectMemberModel(

@@ -1,7 +1,7 @@
 import re
 from uuid import uuid4
 
-from sqlalchemy import insert, select
+from sqlalchemy import select
 
 from backend.core.generators.features_generator import (
     FeaturesGenerator,
@@ -9,6 +9,10 @@ from backend.core.generators.features_generator import (
 )
 from backend.core.notifier import get_notifier
 from backend.schemas import ActorNode
+
+from backend.api.modules.requirements_core.generation_context import (
+    load_generation_project_public_id,
+)
 
 
 class FeatureGenerationService:
@@ -187,6 +191,9 @@ class FeatureGenerationService:
             changed_targets=changed_targets,
         )
         result.pop("feature_logical_uuids", None)
+        result["project_id"] = await load_generation_project_public_id(
+            session, draft["project_id"]
+        )
 
         from backend.api.modules.decision_workflow.public import GenerativeDraftStore
         await GenerativeDraftStore.delete_draft(draft_id, owner_user_id, session)
@@ -276,7 +283,9 @@ class FeatureGenerationService:
         }
 
         response_payload = {
-            "project_id": project_id,
+            "project_id": await load_generation_project_public_id(
+                session, project_id
+            ),
             "features": [
                 {
                     "feature_name": feature["feature_name"],
@@ -361,49 +370,93 @@ class FeatureGenerationService:
         return project
 
     @staticmethod
-    async def _create_feature_models(
+    async def _persist_feature_generation_draft(
+        draft: dict,
         session,
-        project_id: int,
-        features: list[dict],
         workspace_id: int,
     ) -> dict:
-        from backend.database.model import FeatureModel
+        from backend.api.modules.requirements_core.application.operations import (
+            apply_requirement_operations,
+        )
+        from backend.database.model import ActorModel
 
-        models_by_number = {}
-        for feature in features:
-            model = FeatureModel(
-                project_id=project_id,
-                workspace_id=workspace_id,
-                name=feature["feature_name"],
-                description=feature["feature_description"],
-                confirmation_status="ai_assumption",
-            )
-            session.add(model)
-            models_by_number[feature["feature_number"]] = model
+        project_id = draft["project_id"]
+        features = draft["features"]
+        service = FeatureGenerationService()
+        service._validate_feature_tree_by_number(features)
+        project = await FeatureGenerationService._load_project_for_feature_persistence(
+            session,
+            project_id,
+        )
 
-        await session.flush()
-        return models_by_number
-
-    @staticmethod
-    async def _write_feature_actor_links(
-        session,
-        features: list[dict],
-        models_by_number: dict,
-    ) -> None:
-        from backend.database.model import feature_actor_table
-
-        rows = [
-            {
-                "feature_id": models_by_number[
-                    feature["feature_number"]
-                ].id,
-                "actor_id": actor_id,
-            }
+        actor_ids = {
+            int(actor_id)
             for feature in features
             for actor_id in feature.get("actor_ids", [])
-        ]
-        if rows:
-            await session.execute(insert(feature_actor_table), rows)
+        }
+        actor_uuids: dict[int, str] = {}
+        if actor_ids:
+            rows = await session.execute(
+                select(ActorModel.id, ActorModel.logical_uuid).where(
+                    ActorModel.id.in_(actor_ids),
+                    ActorModel.project_id == project_id,
+                    ActorModel.workspace_id == workspace_id,
+                )
+            )
+            actor_uuids = {
+                int(actor_id): str(logical_uuid)
+                for actor_id, logical_uuid in rows.all()
+            }
+            if set(actor_uuids) != actor_ids:
+                raise ValueError("invalid_actor_reference")
+
+        operations: list[dict] = []
+        for feature in sorted(features, key=lambda item: item["feature_number"]):
+            number = feature["feature_number"]
+            fields: dict = {
+                "name": feature["feature_name"],
+                "description": feature["feature_description"],
+            }
+            parent_number = service._get_parent_feature_number(number)
+            if parent_number is not None:
+                fields["parent"] = {
+                    "kind": "feature",
+                    "client_ref": f"feature:{parent_number}",
+                }
+                fields["position"] = service._get_feature_position(number)
+            feature_actor_ids = feature.get("actor_ids", [])
+            if feature_actor_ids:
+                fields["actors"] = [
+                    {"kind": "actor", "logical_uuid": actor_uuids[int(actor_id)]}
+                    for actor_id in feature_actor_ids
+                ]
+            operations.append(
+                {
+                    "op": "create",
+                    "kind": "feature",
+                    "client_ref": f"feature:{number}",
+                    "fields": fields,
+                }
+            )
+
+        outcome = await apply_requirement_operations(
+            session,
+            project_id=project_id,
+            workspace_id=workspace_id,
+            operations=operations,
+            confirmation_status="ai_assumption",
+        )
+        service._update_project_from_root(project, features)
+        await session.flush()
+        return {
+            "project_id": project_id,
+            "feature_count": len(features),
+            "feature_logical_uuids": [
+                outcome.refs[f"feature:{feature['feature_number']}"]["logical_uuid"]
+                for feature in features
+            ],
+            "message": "features_created",
+        }
 
     def _update_project_from_root(
         self,
@@ -415,66 +468,6 @@ class FeatureGenerationService:
             project.name = root["feature_name"]
         if not project.description.strip():
             project.description = root["feature_description"]
-
-    def _add_feature_relations(
-        self,
-        session,
-        features: list[dict],
-        models_by_number: dict,
-    ) -> None:
-        from backend.database.model import FeatureRelationModel
-
-        for feature in features:
-            feature_number = feature["feature_number"]
-            parent_number = self._get_parent_feature_number(feature_number)
-            if parent_number is None:
-                continue
-            session.add(
-                FeatureRelationModel(
-                    parent_feature_id=models_by_number[parent_number].id,
-                    child_feature_id=models_by_number[feature_number].id,
-                    position=self._get_feature_position(feature_number),
-                )
-            )
-
-    async def _persist_feature_generation_draft(
-        self,
-        draft: dict,
-        session,
-        workspace_id: int,
-    ) -> dict:
-        project_id = draft["project_id"]
-        features = draft["features"]
-        project = await self._load_project_for_feature_persistence(
-            session,
-            project_id,
-        )
-        models_by_number = await self._create_feature_models(
-            session,
-            project_id,
-            features,
-            workspace_id=workspace_id,
-        )
-        await self._write_feature_actor_links(
-            session,
-            features,
-            models_by_number,
-        )
-        self._update_project_from_root(project, features)
-        self._add_feature_relations(
-            session,
-            features,
-            models_by_number,
-        )
-        await session.flush()
-        return {
-            "project_id": project_id,
-            "feature_count": len(features),
-            "feature_logical_uuids": [
-                m.logical_uuid for m in models_by_number.values()
-            ],
-            "message": "features_created",
-        }
 
     def _find_root_feature(
         self,

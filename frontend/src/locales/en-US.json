@@ -239,7 +239,14 @@
       "ready_to_advance": "Ready to Advance",
       "unlocked_not_started": "Unlocked, Not Started",
       "in_progress": "In Progress",
-      "not_started": "Not Started"
+      "not_started": "Not Started",
+      "locked_with_content": "Locked, Content Exists"
+    },
+    "analysis": {
+      "running": "AI analysis is running",
+      "failed": "AI analysis failed. Please retry.",
+      "kano_generating": "Kano analysis is generating. Please wait.",
+      "kano_failed": "Kano analysis failed. Retry or reset and regenerate."
     },
     "actions": {
       "request_transition": "Request Next Stage",
@@ -260,7 +267,8 @@
       "invalid_step_business_object": "Some flow steps reference invalid business objects.",
       "missing_object_attributes": "Business objects have no attributes.",
       "missing_scope_decision": "Some leaf features have no scope decision.",
-      "kano_not_ready": "Kano analysis is not complete."
+      "kano_not_ready": "Kano analysis is not complete.",
+      "kano_failed": "Kano analysis failed and is not complete."
     }
   },
   "selectors": {
@@ -406,6 +414,7 @@
   "collaboration": {
     "taskTitles": {
       "singleConfirmation": "Confirm {{type}}: {{name}}",
+      "directConfirmation": "Direct confirmation of {{type}}: {{name}}",
       "batchConfirmation": "Batch Confirmation Task ({{count}} items)",
       "resolveConflict": "Resolve AI Write Conflict"
     },
@@ -1100,7 +1109,7 @@
       "featureDescLabel": "Description",
       "featureDescPlaceholder": "Briefly describe target business outcome, preconditions, or related objects.",
       "parentLabel": "Parent Feature Node",
-      "rootOption": "As Root Module Node",
+        "rootOption": "As top-level feature (no parent)",
       "rootOptionFormat": "Module: {{name}}",
       "featureTitlePrefix": "Feature Details: ",
       "scenariosCountPrefix": "This feature has {{count}} success scenarios",
@@ -1131,6 +1140,10 @@
       "deleteAcConfirm": "Are you sure you want to delete this acceptance criterion?",
       "deleteAc": "Delete AC",
       "confirmClose": "Confirm & Close",
+      "close": "Close scenarios and acceptance criteria",
+      "discardAcMessage": "The acceptance criterion has unsaved input. Continuing will discard these changes. Continue?",
+      "discardAcConfirm": "Discard and continue",
+      "parentOptionFormat": "Child of {{name}}",
       "confirmAdopt": "Adopt",
       "confirmAcAdopt": "Confirm & Generate AC"
     }
@@ -1214,6 +1227,7 @@
       "defaultBranchHelp": "Fallback branch when no conditions match",
       "semanticTagsField": "Semantic Tags (comma separated)",
       "statusField": "Confirmation Status",
+      "statusActionHint": "No standalone confirmation action is available for this object",
       "linkedRulesField": "Linked Rules",
       "selectedCount": "{{count}} selected",
       "noAvailableRules": "No available business rules",
@@ -2303,6 +2317,20 @@
     }
   },
   "choiceGroupPreview": {
+    "operations": {
+      "title": "Write preview",
+      "creating": "Create",
+      "updating": "Update",
+      "deleting": "Delete",
+      "linking": "Link",
+      "unlinking": "Unlink",
+      "replacing": "Replace link",
+      "reordering": "Reorder",
+      "noChange": "No effective change",
+      "readScope": "Read scope",
+      "writeScope": "Write scope",
+      "loadFailed": "Write preview unavailable"
+    },
     "targets": {
       "actor": "existing actors and related scenarios",
       "feature": "existing feature tree, related scenarios, AC, and scope analysis",
@@ -2824,7 +2852,8 @@
     "priorityLabel": {
       "high": "High",
       "medium": "Medium",
-      "low": "Low"
+      "low": "Low",
+      "normal": "Normal"
     },
     "prioritySuffix": " Priority",
     "taskStatus": {
@@ -2833,6 +2862,12 @@
       "rejected": "Rejected",
       "expired": "Expired/Cancelled"
     },
+    "decisionSource": {
+      "direct": "Direct confirmation",
+      "assignee": "Assignee decision",
+      "admin_proxy": "Admin proxy"
+    },
+    "completedBy": "Decided by",
     "supersededBadge": "Stale",
     "confirmTitle": "Confirm",
     "assignedTo": "Assignee",
@@ -3301,7 +3336,15 @@
       "revertDefaultMessage": "Revert to commit: [@{{shortId}}] {{message}}",
       "revertFailed": "Failed to revert commit",
       "currentBranch": "Current Branch",
-      "revertMessagePlaceholder": "Enter reason or explanation for reverting..."
+      "revertMessagePlaceholder": "Enter reason or explanation for reverting...",
+      "transferBranch": "Transfer owner",
+      "transferDialogTitle": "Transfer branch ownership",
+      "transferDialogDesc": "After transferring, the previous owner loses edit access to this branch while the creator history is preserved. The new owner must be an active editor or above; demotion or removal takes effect immediately.",
+      "transferMemberLabel": "New owner",
+      "transferSelectPlaceholder": "Select a member",
+      "transferConfirm": "Transfer",
+      "transferSuccess": "Branch ownership transferred",
+      "transferFailed": "Failed to transfer branch ownership"
     },
     "protectedBranchBanner": "You are viewing the protected main branch (read-only mode). To make structural changes or edit the model, please create a new branch from this version.",
     "viewerReadOnlyBanner": "You have read-only permissions for this project and cannot make changes or commits.",
@@ -3506,6 +3549,11 @@
     "discardCancel": "Cancel",
     "discardConfirm": "Discard & switch",
     "mergeRequest": {
+      "policy": {
+        "label": "Merge policy",
+        "ownerManaged": "Owner-managed",
+        "independentReview": "Independent review"
+      },
       "mergeButton": "Merge",
       "mergeFailed": "Merge failed",
       "headChanged": "Target branch has new commits — refresh and retry",
@@ -4284,6 +4332,52 @@
       "all": "All",
       "workflow": "Specs",
       "versionControl": "Version"
+    }
+  },
+  "oauth": {
+    "consent": {
+      "title": "Authorize delegated connection",
+      "subtitle": "An external agent client is requesting access to the workbench on your behalf.",
+      "clientLabel": "Client",
+      "redirectLabel": "Redirect URI",
+      "resourceLabel": "Resource audience",
+      "scopesTitle": "Select delegated capabilities",
+      "scopesDescription": "Only select capabilities you are willing to delegate. Your project roles and branch permissions still apply.",
+      "projectsTitle": "Project restriction",
+      "projectsAll": "All my projects (by current membership)",
+      "projectsSelected": "Only selected projects",
+      "noProjects": "You have no projects to select.",
+      "projectCreationNote": "This request includes project creation. Projects created by this client are added to this connection automatically; no other projects are granted.",
+      "approve": "Allow connection",
+      "deny": "Deny",
+      "denying": "Denying…",
+      "approving": "Authorizing…",
+      "invalidTitle": "Cannot process authorization request",
+      "invalidDescription": "The authorization request is missing required parameters or has expired. Start again from the client.",
+      "error": "Authorization failed: {{error}}",
+      "loading": "Loading authorization request…"
+    },
+    "connections": {
+      "title": "Delegated connections",
+      "subtitle": "Manage agent clients authorized to use your workbench account.",
+      "manage": "Manage delegated connections",
+      "manageDescription": "Review authorized clients, scopes and project restrictions, and revoke them at any time.",
+      "empty": "No delegated connections yet.",
+      "emptyHint": "Connections appear here after you authorize an agent client.",
+      "client": "Client",
+      "scopes": "Scopes",
+      "projects": "Project restriction",
+      "allProjects": "All projects",
+      "selectedProjects": "Selected projects",
+      "createdAt": "Created",
+      "lastUsedAt": "Last used",
+      "revoke": "Revoke connection",
+      "revoking": "Revoking…",
+      "revokeConfirm": "Existing and future tokens for this client are invalidated immediately. Revoke this connection?",
+      "revoked": "Connection revoked",
+      "loadFailed": "Failed to load connections",
+      "backHome": "Back to home",
+      "resource": "Resource"
     }
   }
 }

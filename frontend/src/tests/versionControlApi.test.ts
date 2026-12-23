@@ -8,9 +8,10 @@ vi.mock('../lib/http', () => ({
     patch: vi.fn(),
     delete: vi.fn(),
   },
+  primeRequestModelRevision: vi.fn(),
 }));
 
-import { http } from '../lib/http';
+import { http, primeRequestModelRevision } from '../lib/http';
 import { workspaceApi } from '../lib/api';
 
 describe('Version Control API 查询参数契约', () => {
@@ -72,6 +73,15 @@ describe('Version Control API 查询参数契约', () => {
     expect(http.get).toHaveBeenCalledWith('/projects/project-1/merge-requests/mr-1/merge-preview');
   });
 
+  it('getMergePreview 把目标工作区修订绑定到目标分支', async () => {
+    (http.get as ReturnType<typeof vi.fn>).mockResolvedValue({
+      conflict_count: 0, conflicts: [], auto_merged_summary: {}, target_model_revision: 7,
+    });
+    await workspaceApi.getMergePreview('project-1', 'mr-1', 'main');
+    // 目标从未水合时也要取得合入依据：只写入目标分支，不借用当前查看分支。
+    expect(primeRequestModelRevision).toHaveBeenCalledWith('project-1', 'main', 7);
+  });
+
   it('performMerge 通过 POST 发送 resolutions 与预览 heads', async () => {
     (http.post as ReturnType<typeof vi.fn>).mockResolvedValue({
       status: 'merged',
@@ -83,12 +93,17 @@ describe('Version Control API 查询参数契约', () => {
       merge_base_public_id: 'base-1',
       source_head_public_id: 'src-1',
       target_head_public_id: 'tgt-1',
-    });
-    expect(http.post).toHaveBeenCalledWith('/projects/project-1/merge-requests/mr-1/merge', {
-      resolutions: [{ conflict_id: 'c1', choice: 'source' }],
-      merge_base_public_id: 'base-1',
-      source_head_public_id: 'src-1',
-      target_head_public_id: 'tgt-1',
-    });
+    }, 'main', 7);
+    // 合入的前置版本来自本次预览，显式随请求发送，不从共享缓存读取。
+    expect(http.post).toHaveBeenCalledWith(
+      '/projects/project-1/merge-requests/mr-1/merge',
+      {
+        resolutions: [{ conflict_id: 'c1', choice: 'source' }],
+        merge_base_public_id: 'base-1',
+        source_head_public_id: 'src-1',
+        target_head_public_id: 'tgt-1',
+      },
+      { revisionTarget: { project: 'project-1', branch: 'main', revision: 7 } },
+    );
   });
 });

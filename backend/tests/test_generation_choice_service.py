@@ -124,12 +124,15 @@ async def seeded_project(db_session) -> int:
     )
     db_session.add(project)
     await db_session.flush()
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    db_session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+    await db_session.flush()
     return project.id
 
 
 @pytest.fixture
 async def seeded_workspace(db_session, seeded_project) -> int:
-    branch = RequirementBranchModel(project_id=seeded_project, name="main")
+    branch = RequirementBranchModel(project_id=seeded_project, responsible_user_id=1, name="main")
     db_session.add(branch)
     await db_session.flush()
     workspace = BranchWorkspaceModel(project_id=seeded_project, branch_id=branch.id)

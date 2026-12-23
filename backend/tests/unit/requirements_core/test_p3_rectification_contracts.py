@@ -100,8 +100,11 @@ async def test_project(session_factory):
         )
         session.add(project)
         await session.flush()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
 
-        main_branch = RequirementBranchModel(project_id=project.id, name="main")
+        main_branch = RequirementBranchModel(project_id=project.id, responsible_user_id=1, name="main")
         session.add(main_branch)
         await session.flush()
         main_workspace = BranchWorkspaceModel(project_id=project.id, branch_id=main_branch.id,
@@ -115,7 +118,7 @@ async def test_project(session_factory):
         await session.flush()
 
         branch = RequirementBranchModel(
-            project_id=project.id,
+            project_id=project.id, responsible_user_id=1,
             name="feature-branch",
             status="active",
         )
@@ -862,7 +865,7 @@ async def test_r2_p0_4_flow_choice_adapter_expected_workspace_version_enforced(
                             "step_number": "S-001",
                             "step_name": "Payment",
                             "step_description": "User completes payment",
-                            "step_type": "user_action",
+                            "step_type": "systemAction",
                             "input_business_object_numbers": [],
                             "output_business_object_numbers": [],
                             "rule_logical_uuids": [],

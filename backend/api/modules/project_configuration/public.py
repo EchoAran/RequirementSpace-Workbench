@@ -4,10 +4,31 @@ from dataclasses import dataclass
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.api.modules.project_configuration.application.content_locale_service import (
+    ProjectContentLocaleService,  # noqa: F401
+)
 from backend.api.modules.project_configuration.application.generation_strategy_config_service import (
     DEFAULT_STRATEGIES,
+    GenerationStrategyConfigService,  # noqa: F401
     localize_generation_strategy,
     normalize_generation_strategy,
+)
+from backend.api.modules.project_configuration.application.management_commands import (
+    delete_generation_strategies_command,
+    update_generation_strategies_command,
+    update_project_configuration_command,
+    update_project_knowledge_config_command,
+)
+from backend.api.modules.project_configuration.application.project_configuration_service import (
+    ProjectConfigurationService,  # noqa: F401
+)
+from backend.api.modules.project_configuration.schemas import (
+    GenerationStrategyConfigResponse,
+    GenerationStrategyConfigUpdate,
+    ProjectConfigurationResponse,
+    ProjectConfigurationUpdate,
+    ProjectKnowledgeConfigUpdate,
+    ProjectKnowledgeSummary,
 )
 from backend.core.prompt_resolver import get_content_locale
 from backend.database.model import ProjectGenerationStrategyConfigModel
@@ -108,5 +129,15 @@ async def resolve_generation_strategies(
 __all__ = [
     "DEFAULT_STRATEGIES",
     "ResolvedGenerationStrategy",
+    "delete_generation_strategies_command",
+    "GenerationStrategyConfigResponse",
+    "GenerationStrategyConfigUpdate",
+    "ProjectConfigurationResponse",
+    "ProjectConfigurationUpdate",
+    "ProjectKnowledgeConfigUpdate",
+    "ProjectKnowledgeSummary",
     "resolve_generation_strategies",
+    "update_generation_strategies_command",
+    "update_project_configuration_command",
+    "update_project_knowledge_config_command",
 ]

@@ -122,6 +122,9 @@ async def test_cross_workspace_subentity_rejection(matrix_test_db):
         )
         session.add(project)
         await session.flush()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
 
         main_branch, main_workspace = await session.run_sync(
             lambda sync_session: create_initial_workspace(sync_session, project)
@@ -298,6 +301,9 @@ async def test_child_entity_creation_workspace_attribution(matrix_test_db):
         )
         session.add(project)
         await session.flush()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
 
         await session.run_sync(lambda s: initialize_project_version_control(s, project))
         br_a = await session.run_sync(
@@ -401,6 +407,9 @@ async def test_perception_job_cross_branch_running_isolation(matrix_test_db):
         )
         session.add(project)
         await session.flush()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
         await session.run_sync(lambda s: initialize_project_version_control(s, project))
         await session.commit()
         pub_pid = project.public_id
@@ -481,6 +490,9 @@ async def test_user_requirements_empty_string_reading_and_main_protection(matrix
         )
         session.add(project)
         await session.flush()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
         await session.run_sync(lambda s: initialize_project_version_control(s, project))
         await session.commit()
         pub_pid = project.public_id
@@ -529,6 +541,9 @@ async def test_invalid_branch_routes_unified_404(matrix_test_db):
             owner_user_id=user_id,
         )
         session.add(project)
+        await session.flush()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
         await session.flush()
         await session.run_sync(lambda s: initialize_project_version_control(s, project))
         await session.commit()
@@ -609,6 +624,9 @@ async def test_cross_branch_perception_draft_creation_rejected(matrix_test_db):
         )
         session.add_all([project, llm_cfg])
         await session.flush()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
         await session.run_sync(lambda s: initialize_project_version_control(s, project))
 
         await session.run_sync(
@@ -671,6 +689,9 @@ async def test_cross_branch_draft_confirmation_invalidation_isolation(matrix_tes
             user_requirements="Initial Requirements",
         )
         session.add(project)
+        await session.flush()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
         await session.flush()
         await session.run_sync(lambda s: initialize_project_version_control(s, project))
 
@@ -773,6 +794,9 @@ async def test_perception_slot_workspace_isolation(matrix_test_db):
         )
         session.add(project)
         await session.flush()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
         await session.run_sync(lambda s: initialize_project_version_control(s, project))
 
         br_a = await session.run_sync(
@@ -872,6 +896,9 @@ async def test_legacy_null_workspace_unique_constraint(matrix_test_db):
         )
         session.add(project)
         await session.flush()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
 
         # 插入第一个 legacy NULL workspace_id job
         job_1 = PerceptionJobModel(
@@ -927,6 +954,9 @@ async def test_job_executor_loads_only_branch_context(matrix_test_db, monkeypatc
             unlocked_stages="what,how,scope",
         )
         session.add(project)
+        await session.flush()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
         await session.flush()
         await session.run_sync(lambda s: initialize_project_version_control(s, project))
 
@@ -1027,6 +1057,9 @@ async def test_requirements_write_service_invalidates_only_target_branch(matrix_
             unlocked_stages="what,how,scope",
         )
         session.add(project)
+        await session.flush()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
         await session.flush()
         await session.run_sync(lambda s: initialize_project_version_control(s, project))
 
@@ -1148,6 +1181,9 @@ async def test_next_suggestion_branch_isolation_and_guards(matrix_test_db):
             unlocked_stages="what",
         )
         session.add(project)
+        await session.flush()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
         await session.flush()
         await session.run_sync(lambda s: initialize_project_version_control(s, project))
 

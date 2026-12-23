@@ -15,7 +15,7 @@ class ScopeUpdateRequest(CamelModel):
 
 
 class ScopeResponse(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+    model_config = ConfigDict(from_attributes=True, extra="allow")
 
     scope_id: int
     feature_id: int

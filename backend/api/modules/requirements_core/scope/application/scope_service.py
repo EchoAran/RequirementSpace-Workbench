@@ -8,12 +8,10 @@ from backend.database.model import (
 from backend.services.audit_service import AuditService
 
 audit_service = AuditService()
-from backend.api.modules.requirements_core.scope.schemas import (
-    ScopeResponse,
-    ScopeUpdateRequest,
-)
+from backend.api.modules.requirements_core.scope.schemas import ScopeResponse
 from backend.core.notifier import get_notifier
 
+from .commands import ScopeUpsertCommand
 from .scope_writer import (
     build_scope_update_diff,
     capture_scope_state,
@@ -28,7 +26,7 @@ class ScopeService:
         self,
         project_id: int,
         feature_id: int,
-        req: ScopeUpdateRequest,
+        req: ScopeUpsertCommand,
         session,
         confirmation_status: str = ConfirmationStatus.AI_ASSUMPTION.value,
         *,
@@ -104,23 +102,61 @@ class ScopeService:
             ws.kano_status = status
 
         if status == "missing":
-            # Clear Kano-specific metrics and chart records but KEEP manual decisions status and reason
-            stmt_f = select(FeatureModel.id).where(FeatureModel.project_id == project_id)
-            stmt_f = stmt_f.where(FeatureModel.workspace_id == workspace_id)
-            feature_res = await session.execute(stmt_f)
-            feature_ids = feature_res.scalars().all()
-            if feature_ids:
-                scopes_res = await session.execute(select(ScopeModel).where(ScopeModel.feature_id.in_(feature_ids)))
-                scopes = scopes_res.scalars().all()
-                for scope in scopes:
-                    scope.kano_category = None
-                    scope.kano_category_name = None
-                    scope.positive_summary = None
-                    scope.negative_summary = None
-                    scope.positive_picture = None
-                    scope.negative_picture = None
-                    scope.positive_picture = None
-                    scope.negative_picture = None
+            # Kano 重置清空生成分析的字段，但保留人工决定的状态与理由；
+            # 这仍是普通模型写入，必须经过共同执行链而不是直接改 ORM。
+            from backend.api.modules.requirements_core.application.operations import (
+                apply_requirement_operations,
+            )
+
+            scope_rows = (
+                await session.execute(
+                    select(ScopeModel, FeatureModel.logical_uuid)
+                    .join(FeatureModel, ScopeModel.feature_id == FeatureModel.id)
+                    .where(
+                        FeatureModel.project_id == project_id,
+                        FeatureModel.workspace_id == workspace_id,
+                    )
+                )
+            ).all()
+            operations = []
+            for scope, feature_logical_uuid in scope_rows:
+                has_generated_kano_result = any(
+                    (
+                        scope.positive_summary,
+                        scope.negative_summary,
+                        scope.positive_picture,
+                        scope.negative_picture,
+                        scope.kano_category,
+                        scope.kano_category_name,
+                    )
+                )
+                if not has_generated_kano_result:
+                    continue
+                operations.append({
+                    "op": "update",
+                    "kind": "scope",
+                    "ref": {
+                        "kind": "feature",
+                        "logical_uuid": feature_logical_uuid,
+                    },
+                    "fields": {
+                        "status": scope.status,
+                        "reason": scope.reason or "",
+                        "positive_summary": "",
+                        "negative_summary": "",
+                        "positive_picture_base64": "",
+                        "negative_picture_base64": "",
+                        "kano_category": "",
+                        "kano_category_name": "",
+                    },
+                })
+            if operations:
+                await apply_requirement_operations(
+                    session,
+                    project_id=project_id,
+                    workspace_id=workspace_id,
+                    operations=operations,
+                )
 
         await session.flush()
 

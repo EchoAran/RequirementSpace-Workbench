@@ -6,10 +6,8 @@ from pydantic import BaseModel, ConfigDict
 class KnowledgeWorkspaceResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    id: int
     public_id: str
-    owner_user_id: int
-    project_id: int | None = None
+    project_public_id: str | None = None
     scope: str
     status: str
     created_at: datetime
@@ -19,11 +17,9 @@ class KnowledgeWorkspaceResponse(BaseModel):
 class KnowledgeDocumentResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    id: int
     public_id: str
-    workspace_id: int | None = None
-    project_id: int | None = None
-    owner_user_id: int
+    workspace_public_id: str | None = None
+    project_public_id: str | None = None
     original_filename: str
     content_type: str
     file_size: int

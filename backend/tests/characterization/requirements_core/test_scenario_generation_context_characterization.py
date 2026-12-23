@@ -43,7 +43,10 @@ async def test_load_scenario_generation_context_preserves_target_modes():
         )
         session.add(project)
         await session.flush()
-        branch = RequirementBranchModel(project_id=project.id, name="test-characterization")
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
+        branch = RequirementBranchModel(project_id=project.id, responsible_user_id=1, name="test-characterization")
         session.add(branch)
         await session.flush()
         workspace = BranchWorkspaceModel(project_id=project.id, branch_id=branch.id,
@@ -145,7 +148,7 @@ async def test_load_scenario_generation_context_preserves_target_modes():
             name="Unselected feature without actor",
             description="",
         ))
-        other_branch = RequirementBranchModel(project_id=project.id, name="other-workspace")
+        other_branch = RequirementBranchModel(project_id=project.id, responsible_user_id=1, name="other-workspace")
         session.add(other_branch)
         await session.flush()
         other_workspace = BranchWorkspaceModel(project_id=project.id, branch_id=other_branch.id)

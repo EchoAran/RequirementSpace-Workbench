@@ -68,9 +68,9 @@ async def test_stage_progress_endpoints(progress_test_db):
 
     # 1. Create a blank project
     create_payload = {
-        "user_requirements": "Test PRD requirements",
-        "project_name": "Test Progress Project",
-        "project_description": "Test Progress Description"
+        "name": "Test Progress Project",
+        "initial_intent": "Test PRD requirements",
+        "description": "Test Progress Description"
     }
     response = client.post("/api/blank_projects", json=create_payload)
     assert response.status_code == 200
@@ -241,17 +241,17 @@ async def test_stage_progress_leaf_relation_requires_same_project_child(progress
     _register_and_login(client)
 
     response = client.post("/api/blank_projects", json={
-        "user_requirements": "Project A requirements",
-        "project_name": "Project A",
-        "project_description": "Project A Description"
+        "name": "Project A",
+        "initial_intent": "Project A requirements",
+        "description": "Project A Description"
     })
     assert response.status_code == 200
     project_a_public_id = response.json()["projectId"]
 
     response = client.post("/api/blank_projects", json={
-        "user_requirements": "Project B requirements",
-        "project_name": "Project B",
-        "project_description": "Project B Description"
+        "name": "Project B",
+        "initial_intent": "Project B requirements",
+        "description": "Project B Description"
     })
     assert response.status_code == 200
     project_b_public_id = response.json()["projectId"]

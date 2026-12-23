@@ -86,6 +86,9 @@ async def test_confirmation_tasks_workflow(test_db):
         )
         session.add(project)
         await session.flush()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
         # New-world invariant: every project owns a protected main branch and workspace.
         await session.run_sync(lambda s: create_initial_workspace(s, project))
         project_id = project.id

@@ -119,6 +119,12 @@ def test_project_listing_isolation(isolation_test_db):
             pb = ProjectModel(name="PB", description="", owner_user_id=user_b_id, user_requirements="B")
             session.add_all([pa, pb])
             await session.flush()
+            from backend.database.model import ProjectMemberModel as _OwnerMember
+            session.add(_OwnerMember(project_id=pa.id, user_id=pa.owner_user_id, role="owner", status="active"))
+            await session.flush()
+            from backend.database.model import ProjectMemberModel as _OwnerMember
+            session.add(_OwnerMember(project_id=pb.id, user_id=pb.owner_user_id, role="owner", status="active"))
+            await session.flush()
             await session.run_sync(lambda s: create_initial_workspace(s, pa))
             await session.run_sync(lambda s: create_initial_workspace(s, pb))
             await session.commit()
@@ -156,6 +162,9 @@ def test_project_detail_isolation(isolation_test_db):
             pa = ProjectModel(name="PA", description="d", owner_user_id=user_a_id, user_requirements="A")
             session.add(pa)
             await session.flush()
+            from backend.database.model import ProjectMemberModel as _OwnerMember
+            session.add(_OwnerMember(project_id=pa.id, user_id=pa.owner_user_id, role="owner", status="active"))
+            await session.flush()
             # New-world invariant: project detail builder resolves the main workspace.
             await session.run_sync(lambda s: create_initial_workspace(s, pa))
             await session.commit()
@@ -189,6 +198,9 @@ def test_choice_group_isolation(isolation_test_db):
         async with isolation_test_db() as session:
             pa = ProjectModel(name="PA", description="", owner_user_id=user_a_id, user_requirements="r")
             session.add(pa)
+            await session.flush()
+            from backend.database.model import ProjectMemberModel as _OwnerMember
+            session.add(_OwnerMember(project_id=pa.id, user_id=pa.owner_user_id, role="owner", status="active"))
             await session.flush()
 
             cg = ChoiceGroupModel(project_id=pa.id, generation_type="actor", status="open")
@@ -283,6 +295,9 @@ def test_ai_add_session_isolation(isolation_test_db):
             pa = ProjectModel(name="PA", description="", owner_user_id=user_a_id, user_requirements="r")
             session.add(pa)
             await session.flush()
+            from backend.database.model import ProjectMemberModel as _OwnerMember
+            session.add(_OwnerMember(project_id=pa.id, user_id=pa.owner_user_id, role="owner", status="active"))
+            await session.flush()
 
             ai_sess = AIAddSessionModel(project_id=pa.id, target_type="actor", status="interviewing")
             session.add(ai_sess)
@@ -362,6 +377,10 @@ def test_subresource_table_isolation(isolation_test_db):
             pa = ProjectModel(name="PA", description="", owner_user_id=user_a_id, user_requirements="A")
             session.add(pa)
             await session.commit()
+            from backend.database.model import ProjectMemberModel as _OwnerMember
+            session.add(_OwnerMember(project_id=pa.id, user_id=pa.owner_user_id, role="owner", status="active"))
+            await session.flush()
+            await session.commit()
             return pa.public_id
 
     loop = asyncio.get_event_loop()
@@ -406,6 +425,10 @@ def test_cross_project_linking_association_blocking(isolation_test_db):
             pa = ProjectModel(name="PA", description="", owner_user_id=user_a_id, user_requirements="A")
             session.add(pa)
             await session.commit()
+            from backend.database.model import ProjectMemberModel as _OwnerMember
+            session.add(_OwnerMember(project_id=pa.id, user_id=pa.owner_user_id, role="owner", status="active"))
+            await session.flush()
+            await session.commit()
             return pa.public_id
 
     loop = asyncio.get_event_loop()
@@ -435,6 +458,9 @@ def test_generation_draft_isolation(isolation_test_db):
         async with isolation_test_db() as session:
             pa = ProjectModel(name="PA", description="", owner_user_id=user_a_id, user_requirements="A")
             session.add(pa)
+            await session.flush()
+            from backend.database.model import ProjectMemberModel as _OwnerMember
+            session.add(_OwnerMember(project_id=pa.id, user_id=pa.owner_user_id, role="owner", status="active"))
             await session.flush()
 
             draft = GenerativeDraftModel(
@@ -475,6 +501,9 @@ def test_issue_repair_draft_isolation(isolation_test_db):
         async with isolation_test_db() as session:
             pa = ProjectModel(name="PA", description="", owner_user_id=user_a_id, user_requirements="A")
             session.add(pa)
+            await session.flush()
+            from backend.database.model import ProjectMemberModel as _OwnerMember
+            session.add(_OwnerMember(project_id=pa.id, user_id=pa.owner_user_id, role="owner", status="active"))
             await session.flush()
 
             repair_draft = IssueRepairDraftModel(
@@ -517,6 +546,10 @@ def test_preview_shadow_draft_isolation(isolation_test_db):
             pa = ProjectModel(name="PA", description="", owner_user_id=user_a_id, user_requirements="A")
             session.add(pa)
             await session.commit()
+            from backend.database.model import ProjectMemberModel as _OwnerMember
+            session.add(_OwnerMember(project_id=pa.id, user_id=pa.owner_user_id, role="owner", status="active"))
+            await session.flush()
+            await session.commit()
             return pa.public_id
 
     loop = asyncio.get_event_loop()
@@ -539,6 +572,12 @@ def test_associate_another_project_actor_to_own_feature(isolation_test_db):
             pa = ProjectModel(name="PA", description="", owner_user_id=user_a_id, user_requirements="A")
             pb = ProjectModel(name="PB", description="", owner_user_id=user_b_id, user_requirements="B")
             session.add_all([pa, pb])
+            await session.flush()
+            from backend.database.model import ProjectMemberModel as _OwnerMember
+            session.add(_OwnerMember(project_id=pa.id, user_id=pa.owner_user_id, role="owner", status="active"))
+            await session.flush()
+            from backend.database.model import ProjectMemberModel as _OwnerMember
+            session.add(_OwnerMember(project_id=pb.id, user_id=pb.owner_user_id, role="owner", status="active"))
             await session.flush()
 
             _, actor_workspace = await session.run_sync(lambda s: create_initial_workspace(s, pa))
@@ -577,6 +616,12 @@ def test_scenario_referencing_another_project_entities(isolation_test_db):
             pa = ProjectModel(name="PA", description="", owner_user_id=user_a_id, user_requirements="A")
             pb = ProjectModel(name="PB", description="", owner_user_id=user_b_id, user_requirements="B")
             session.add_all([pa, pb])
+            await session.flush()
+            from backend.database.model import ProjectMemberModel as _OwnerMember
+            session.add(_OwnerMember(project_id=pa.id, user_id=pa.owner_user_id, role="owner", status="active"))
+            await session.flush()
+            from backend.database.model import ProjectMemberModel as _OwnerMember
+            session.add(_OwnerMember(project_id=pb.id, user_id=pb.owner_user_id, role="owner", status="active"))
             await session.flush()
 
             _, actor_workspace = await session.run_sync(lambda s: create_initial_workspace(s, pa))
@@ -627,6 +672,12 @@ def test_flow_referencing_another_project_entities(isolation_test_db):
             pa = ProjectModel(name="PA", description="", owner_user_id=user_a_id, user_requirements="A")
             pb = ProjectModel(name="PB", description="", owner_user_id=user_b_id, user_requirements="B")
             session.add_all([pa, pb])
+            await session.flush()
+            from backend.database.model import ProjectMemberModel as _OwnerMember
+            session.add(_OwnerMember(project_id=pa.id, user_id=pa.owner_user_id, role="owner", status="active"))
+            await session.flush()
+            from backend.database.model import ProjectMemberModel as _OwnerMember
+            session.add(_OwnerMember(project_id=pb.id, user_id=pb.owner_user_id, role="owner", status="active"))
             await session.flush()
 
             _, actor_workspace = await session.run_sync(lambda s: create_initial_workspace(s, pa))
@@ -693,6 +744,12 @@ def test_feature_parent_child_cross_project(isolation_test_db):
             pb = ProjectModel(name="PB", description="", owner_user_id=user_b_id, user_requirements="B")
             session.add_all([pa, pb])
             await session.flush()
+            from backend.database.model import ProjectMemberModel as _OwnerMember
+            session.add(_OwnerMember(project_id=pa.id, user_id=pa.owner_user_id, role="owner", status="active"))
+            await session.flush()
+            from backend.database.model import ProjectMemberModel as _OwnerMember
+            session.add(_OwnerMember(project_id=pb.id, user_id=pb.owner_user_id, role="owner", status="active"))
+            await session.flush()
 
             _, actor_workspace = await session.run_sync(lambda s: create_initial_workspace(s, pa))
             await _seed_writable_workspace(session, pb, user_b_id)
@@ -727,6 +784,9 @@ def test_generative_draft_owner_project_mismatch(isolation_test_db):
             pa = ProjectModel(name="PA", description="", owner_user_id=user_a_id, user_requirements="A")
             session.add(pa)
             await session.flush()
+            from backend.database.model import ProjectMemberModel as _OwnerMember
+            session.add(_OwnerMember(project_id=pa.id, user_id=pa.owner_user_id, role="owner", status="active"))
+            await session.flush()
 
             draft = GenerativeDraftModel(
                 draft_id="cross_draft_001",
@@ -759,6 +819,12 @@ def test_spl_export_ownership_isolation(isolation_test_db):
             pa = ProjectModel(name="ProjA", description="desc", owner_user_id=user_a_id, user_requirements="reqs")
             pb = ProjectModel(name="ProjB", description="desc", owner_user_id=user_b_id, user_requirements="reqs")
             session.add_all([pa, pb])
+            await session.flush()
+            from backend.database.model import ProjectMemberModel as _OwnerMember
+            session.add(_OwnerMember(project_id=pa.id, user_id=pa.owner_user_id, role="owner", status="active"))
+            await session.flush()
+            from backend.database.model import ProjectMemberModel as _OwnerMember
+            session.add(_OwnerMember(project_id=pb.id, user_id=pb.owner_user_id, role="owner", status="active"))
             await session.flush()
             return pa.public_id, pb.public_id
 

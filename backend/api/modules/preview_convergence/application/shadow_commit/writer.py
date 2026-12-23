@@ -74,13 +74,11 @@ async def _finalize_project(
     workspace = await session.get(BranchWorkspaceModel, workspace_id)
     if workspace is not None:
         workspace.kano_status = "generated"
-        workspace.unlocked_stages = "what,how,scope"
     project = await session.get(ProjectModel, project_id)
     if not project:
         return
     if project.kano_status not in ("generated", "skipped"):
         project.kano_status = "generated"
-    project.unlocked_stages = "what,how,scope"
 
 async def _clear_perception_cache(
     project_id: int,

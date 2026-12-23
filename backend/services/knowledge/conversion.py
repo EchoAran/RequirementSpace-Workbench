@@ -1,4 +1,4 @@
-﻿import asyncio
+import asyncio
 import logging
 import os
 import re
@@ -27,6 +27,22 @@ except ImportError:
 
 
 class KnowledgeConversionService:
+    @staticmethod
+    async def convert_document_by_public_id(document_public_id: str, bind=None) -> None:
+        """Background entry that keeps HTTP adapters on stable document refs."""
+        from sqlalchemy import select
+
+        session_creator = KnowledgeConversionService._session_creator(bind)
+        async with session_creator() as session:
+            document_id = await session.scalar(
+                select(KnowledgeDocumentModel.id).where(
+                    KnowledgeDocumentModel.public_id == document_public_id
+                )
+            )
+        if document_id is None:
+            return
+        await KnowledgeConversionService.convert_document(document_id, bind)
+
     @staticmethod
     async def convert_document(document_id: int, bind=None) -> None:
         """Convert document to Markdown asynchronously and update its status."""

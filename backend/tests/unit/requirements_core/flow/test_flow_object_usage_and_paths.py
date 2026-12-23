@@ -51,8 +51,11 @@ async def test_path_projection_service_computes_paths_and_handles_missing_flow(a
     proj = ProjectModel(owner_user_id=1, name="Test Proj", description="", user_requirements="")
     session.add(proj)
     await session.flush()
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    session.add(_OwnerMember(project_id=proj.id, user_id=proj.owner_user_id, role="owner", status="active"))
+    await session.flush()
 
-    branch = RequirementBranchModel(project_id=proj.id, name="main", head_commit_id=None)
+    branch = RequirementBranchModel(project_id=proj.id, responsible_user_id=1, name="main", head_commit_id=None)
     session.add(branch)
     await session.flush()
 
@@ -129,8 +132,11 @@ async def test_flow_object_usage_service_projects_inputs_outputs_and_cross_flow_
     proj = ProjectModel(owner_user_id=1, name="Store Proj", description="", user_requirements="")
     session.add(proj)
     await session.flush()
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    session.add(_OwnerMember(project_id=proj.id, user_id=proj.owner_user_id, role="owner", status="active"))
+    await session.flush()
 
-    branch = RequirementBranchModel(project_id=proj.id, name="main", head_commit_id=None)
+    branch = RequirementBranchModel(project_id=proj.id, responsible_user_id=1, name="main", head_commit_id=None)
     session.add(branch)
     await session.flush()
 

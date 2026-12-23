@@ -43,6 +43,8 @@ from backend.database.model import (
     ChoiceModel,
     GenerativeDraftModel,
     ProjectLLMConfigModel,
+    ProjectMemberModel,
+    ProjectMemberStatus,
     ProjectModel,
 )
 from backend.main import app
@@ -173,6 +175,9 @@ async def _create_project_db(session_factory, owner_user_id, name="TestProject")
             user_requirements="test requirements",
         )
         session.add(proj)
+        await session.flush()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=proj.id, user_id=proj.owner_user_id, role="owner", status="active"))
         await session.flush()
         await session.run_sync(lambda s: create_initial_workspace(s, proj))
         pid = proj.id
@@ -520,10 +525,10 @@ async def test_skill_generation_prefers_project_llm_config_over_personal(llm_tes
 
 
 # ---------------------------------------------------------------------------
-# 6. Scenario choice acceptance uses scoped context for automatic AC generation
+# 6. Scenario choice acceptance is a pure application step: no LLM context
 # ---------------------------------------------------------------------------
 @pytest.mark.anyio
-async def test_scenario_choice_accept_uses_scoped_context(llm_test_db):
+async def test_scenario_choice_accept_does_not_open_llm_context(llm_test_db):
     client = TestClient(app)
     uid, cookie = _register_user(client, "user_choice_accept@example.com", "pass1234")
     _configure_llm(
@@ -558,12 +563,9 @@ async def test_scenario_choice_accept_uses_scoped_context(llm_test_db):
         choice_id = choice.id
         await session.commit()
 
-    async def _accept_with_context(*args, **kwargs):
-        ctx = current_llm_context.get()
-        assert ctx is not None
-        assert ctx.api_url == "https://api.choice-accept.com"
-        assert ctx.api_key == "sk-choice-accept-key"
-        assert ctx.model_name == "gpt-choice-accept"
+    async def _accept_without_context(*args, **kwargs):
+        # 已生成的候选只按载荷落库：即使账号配置了模型，也不打开请求级模型上下文。
+        assert current_llm_context.get() is None
         return ChoiceActionResult(
             message="choice_accepted",
             choice_id=choice_id,
@@ -572,7 +574,7 @@ async def test_scenario_choice_accept_uses_scoped_context(llm_test_db):
 
     with patch(
         "backend.api.modules.decision_workflow.choice_group.routes.choice_service.accept_choice",
-        side_effect=_accept_with_context,
+        side_effect=_accept_without_context,
     ):
         client.cookies.clear()
         client.cookies.set("auth_session", cookie)
@@ -587,7 +589,8 @@ async def test_scenario_choice_accept_uses_scoped_context(llm_test_db):
 
 
 @pytest.mark.anyio
-async def test_blank_project_ai_branch_uses_scoped_context(llm_test_db):
+async def test_blank_project_creation_does_not_open_llm_context(llm_test_db):
+    """基础建项是零模型调用路径：即使账号配置了模型也不应打开请求级模型上下文。"""
     client = TestClient(app)
     _uid, cookie = _register_user(client, "user_blank_ai@example.com", "pass1234")
     _configure_llm(
@@ -598,29 +601,15 @@ async def test_blank_project_ai_branch_uses_scoped_context(llm_test_db):
         "gpt-blank-project",
     )
 
-    async def _create_with_context(command, session):
-        ctx = current_llm_context.get()
-        assert ctx is not None
-        assert ctx.api_key == "sk-blank-project-key"
-        return {
-            "project_id": "123",
-            "project_name": "Generated",
-            "project_description": "Generated description",
-            "message": "project_created",
-        }
+    client.cookies.clear()
+    client.cookies.set("auth_session", cookie)
+    res = client.post(
+        "/api/blank_projects",
+        json={"name": "Manual project", "initial_intent": "Build a test app"},
+    )
 
-    with patch(
-        "backend.api.modules.project_lifecycle.routes.blank.blank_project_service.create_project",
-        side_effect=_create_with_context,
-    ):
-        client.cookies.clear()
-        client.cookies.set("auth_session", cookie)
-        res = client.post(
-            "/api/blank_projects",
-            json={"user_requirements": "Build a test app"},
-        )
-
-    assert res.status_code == 200
+    assert res.status_code == 200, res.text
+    assert res.json()["projectName"] == "Manual project"
     assert current_llm_context.get() is None
 
 
@@ -634,9 +623,9 @@ async def test_blank_project_complete_payload_does_not_require_llm_config(llm_te
     res = client.post(
         "/api/blank_projects",
         json={
-            "user_requirements": "Build a test app",
-            "project_name": "Manual project",
-            "project_description": "Created without AI",
+            "name": "Manual project",
+            "initial_intent": "Build a test app",
+            "description": "Created without AI",
         },
     )
 
@@ -645,7 +634,8 @@ async def test_blank_project_complete_payload_does_not_require_llm_config(llm_te
 
 
 @pytest.mark.anyio
-async def test_blank_project_empty_strings_fails_or_uses_ai(llm_test_db):
+async def test_blank_project_requires_explicit_name_and_intent(llm_test_db):
+    """名称与初始意图必须显式提供：缺字段不再退回模型补全。"""
     client = TestClient(app)
     _uid, cookie = _register_user(client, "user_blank_empty@example.com", "pass1234")
 
@@ -654,15 +644,13 @@ async def test_blank_project_empty_strings_fails_or_uses_ai(llm_test_db):
     res = client.post(
         "/api/blank_projects",
         json={
-            "user_requirements": "Build a test app",
-            "project_name": "",
-            "project_description": "",
+            "name": "   ",
+            "initial_intent": "Build a test app",
         },
     )
 
-    # Since there's no LLM config, it should raise a 409 Conflict (not a 500 Internal Server Error)
-    assert res.status_code == 409
-    assert res.json()["detail"] == "llm_config_required"
+    assert res.status_code == 422
+    assert "project_name_required" in res.text
 
 
 
@@ -746,7 +734,8 @@ async def test_next_suggestion_read_does_not_require_llm_config(llm_test_db):
 
 
 @pytest.mark.anyio
-async def test_defer_project_choice_requires_llm_config(llm_test_db):
+async def test_defer_project_choice_does_not_require_llm_config(llm_test_db):
+    """暂缓走建项用例：建立项目上下文与编辑分支，不调用工作台模型。"""
     client = TestClient(app)
     uid, cookie = _register_user(client, "user_defer_noconfig@example.com", "pass1234")
     group_id = "pcg_defer_context"
@@ -758,7 +747,7 @@ async def test_defer_project_choice_requires_llm_config(llm_test_db):
                 project_id=None,
                 draft_id=group_id,
                 draft_type="project_creation_choice_group",
-                payload={"status": "open"},
+                payload={"status": "open", "user_requirements": "待定需求"},
             )
         )
         await session.commit()
@@ -767,8 +756,11 @@ async def test_defer_project_choice_requires_llm_config(llm_test_db):
     client.cookies.set("auth_session", cookie)
     res = client.post(f"/api/project_creation_choice_groups/{group_id}/defer")
 
-    assert res.status_code == 409
-    assert res.json()["detail"] == "llm_config_required"
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["projectId"]
+    assert body["editableBranchId"]
+    assert body["editableBranchName"] == f"task-{uid}"
 
 
 

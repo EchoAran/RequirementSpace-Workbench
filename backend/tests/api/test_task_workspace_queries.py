@@ -67,6 +67,10 @@ async def test_task_workspace_queries_workflow(test_db):
         )
         session.add(project)
         await session.commit()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
+        await session.commit()
         project_id = project.id
 
         editor_member = ProjectMemberModel(project_id=project_id, user_id=editor_id, role="editor", status="active")

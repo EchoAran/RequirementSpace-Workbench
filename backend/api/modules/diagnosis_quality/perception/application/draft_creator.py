@@ -165,6 +165,7 @@ class PerceptionDraftCreator:
         draft_payload["head_commit_id"] = head_commit_id
         draft_payload["workspace_id"] = workspace_id
         response_payload["draft_id"] = draft_id
+        response_payload["branch_name"] = branch_name
 
         from backend.api.modules.decision_workflow.public import GenerativeDraftStore
         await GenerativeDraftStore.save_draft(
@@ -214,6 +215,7 @@ class PerceptionDraftCreator:
         draft_payload["head_commit_id"] = head_commit_id
         draft_payload["workspace_id"] = workspace_id
         response_payload["draft_id"] = draft_id
+        response_payload["branch_name"] = branch_name
 
         from backend.api.modules.decision_workflow.public import GenerativeDraftStore
         await GenerativeDraftStore.save_draft(

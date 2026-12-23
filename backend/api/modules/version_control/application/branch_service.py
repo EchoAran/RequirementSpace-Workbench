@@ -8,9 +8,21 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from backend.api.modules.version_control.application.confirmation_metadata import (
+    build_confirmation_entries,
+    candidate_entries_from_commit,
+    inherit_confirmations,
+)
 from backend.api.modules.version_control.application.workspace_restoration import (
     copy_workspace,
     restore_workspace_from_state,
+)
+from backend.api.modules.version_control.application.workspace_serializer import (
+    serialize_workspace,
+)
+from backend.api.modules.version_control.domain.serializer import (
+    compute_state_hash,
+    to_deterministic_json,
 )
 from backend.api.modules.version_control.schemas import (
     BranchCreateRequest,
@@ -46,6 +58,7 @@ def resolve_branch_context(
     # Public identifiers and names are accepted branch references.
         stmt = select(RequirementBranchModel).options(joinedload(RequirementBranchModel.head_commit)).where(
             RequirementBranchModel.project_id == project_id,
+            RequirementBranchModel.status == "active",
             (RequirementBranchModel.public_id == ref_str) | (RequirementBranchModel.name == ref_str)
         )
         branch = db.scalars(stmt).first()
@@ -54,6 +67,7 @@ def resolve_branch_context(
         if not branch and ref_str.isdigit():
             stmt = select(RequirementBranchModel).options(joinedload(RequirementBranchModel.head_commit)).where(
                 RequirementBranchModel.project_id == project_id,
+                RequirementBranchModel.status == "active",
                 RequirementBranchModel.id == int(ref_str)
             )
             branch = db.scalars(stmt).first()
@@ -64,6 +78,7 @@ def resolve_branch_context(
         # 回退至默认 main 分支
         stmt = select(RequirementBranchModel).options(joinedload(RequirementBranchModel.head_commit)).where(
             RequirementBranchModel.project_id == project_id,
+            RequirementBranchModel.status == "active",
             RequirementBranchModel.name == "main",
         )
         branch = db.scalars(stmt).first()
@@ -97,6 +112,7 @@ def resolve_branch_context(
                 select(ProjectMemberModel).where(
                     ProjectMemberModel.project_id == project_id,
                     ProjectMemberModel.user_id == user_id,
+                    ProjectMemberModel.status == "active",
                 )
             ).first()
             if member:
@@ -106,7 +122,8 @@ def resolve_branch_context(
                 elif member.role == "editor":
                     is_editor_or_above = True
 
-    is_author = (user_id is not None and branch.created_by_user_id == user_id)
+    # 编辑能力按当前负责人判定；创建人只作为历史来源，转交后不再据此获得写权限。
+    is_responsible = (user_id is not None and branch.responsible_user_id == user_id)
     is_protected_branch = bool(branch.is_protected or branch.is_default or branch.name == "main")
 
     if is_protected_branch:
@@ -114,10 +131,10 @@ def resolve_branch_context(
         can_delete = False
         can_rename = False
     else:
-        # 可写条件必须同时满足“角色允许写（editor 及以上）”和“是作者或 admin/owner”
-        can_write = is_editor_or_above and (is_owner_or_admin or is_author)
-        can_delete = is_editor_or_above and (is_owner_or_admin or is_author)
-        can_rename = is_editor_or_above and (is_owner_or_admin or is_author)
+        # 可写条件必须同时满足“角色允许写（editor 及以上）”和“是负责人或 admin/owner”
+        can_write = is_editor_or_above and (is_owner_or_admin or is_responsible)
+        can_delete = is_editor_or_above and (is_owner_or_admin or is_responsible)
+        can_rename = is_editor_or_above and (is_owner_or_admin or is_responsible)
 
     permissions = {
         "can_write": can_write,
@@ -211,6 +228,7 @@ def list_branches(
                 source_commit_public_id=source_commit.public_id if source_commit else None,
                 is_protected=b.is_protected or b.is_default or b.name == "main",
                 is_default=b.is_default,
+                responsible_user_id=b.responsible_user_id,
                 status=b.status,
                 created_at=b.created_at,
                 updated_at=b.updated_at,
@@ -248,6 +266,7 @@ def get_branch_detail(
         source_commit_public_id=source_commit.public_id if source_commit else None,
         is_protected=branch.is_protected or branch.is_default or branch.name == "main",
         is_default=branch.is_default,
+        responsible_user_id=branch.responsible_user_id,
         status=branch.status,
         created_at=branch.created_at,
         updated_at=branch.updated_at,
@@ -265,6 +284,7 @@ def create_branch(
     project_id: int,
     req: BranchCreateRequest,
     user_id: int | None = None,
+    responsible_user_id: int | None = None,
 ) -> BranchDetailResponse:
     """从指定 Commit 或源分支 Head 创建新分支，并恢复全新的 BranchWorkspace 实体数据。
 
@@ -303,6 +323,7 @@ def create_branch(
     source_commit: RequirementCommitModel | None = None
     source_workspace: BranchWorkspaceModel | None = None
 
+    src_branch: RequirementBranchModel | None = None
     if req.source_commit_public_id:
         c_stmt = select(RequirementCommitModel).where(
             RequirementCommitModel.project_id == project_id,
@@ -311,6 +332,14 @@ def create_branch(
         source_commit = db.scalars(c_stmt).first()
         if not source_commit:
             raise ValueError(f"Source commit '{req.source_commit_public_id}' not found")
+        if req.source_branch_public_id:
+            src_branch = db.scalars(
+                select(RequirementBranchModel).where(
+                    RequirementBranchModel.project_id == project_id,
+                    (RequirementBranchModel.public_id == req.source_branch_public_id)
+                    | (RequirementBranchModel.name == req.source_branch_public_id),
+                )
+            ).first()
     elif req.source_branch_public_id:
         b_stmt = select(RequirementBranchModel).where(
             RequirementBranchModel.project_id == project_id,
@@ -320,11 +349,6 @@ def create_branch(
         if not src_branch:
             raise ValueError(f"Source branch '{req.source_branch_public_id}' not found")
         source_commit = db.get(RequirementCommitModel, src_branch.head_commit_id) if src_branch.head_commit_id else None
-        ws_stmt = select(BranchWorkspaceModel).where(
-            BranchWorkspaceModel.project_id == project_id,
-            BranchWorkspaceModel.branch_id == src_branch.id,
-        )
-        source_workspace = db.scalars(ws_stmt).first()
     else:
         # 默认基于 main 主分支 head
         m_stmt = select(RequirementBranchModel).where(
@@ -340,8 +364,35 @@ def create_branch(
             )
             source_workspace = db.scalars(ws_stmt).first()
 
+    if src_branch is not None:
+        source_workspace = db.scalars(
+            select(BranchWorkspaceModel).where(
+                BranchWorkspaceModel.project_id == project_id,
+                BranchWorkspaceModel.branch_id == src_branch.id,
+            )
+        ).first()
+
+    if req.source_mode == "workspace":
+        if source_workspace is None:
+            raise ValueError("source_workspace_not_found")
+        if req.source_workspace_revision is None:
+            raise ValueError("source_workspace_revision_required")
+        if source_workspace.model_revision != req.source_workspace_revision:
+            raise ValueError(
+                "source_workspace_revision_changed: "
+                f"expected {req.source_workspace_revision}, "
+                f"current {source_workspace.model_revision}"
+            )
+    elif req.source_mode == "commit" and source_commit is None:
+        raise ValueError("source_commit_required")
+    elif req.source_mode == "head" and source_commit is None:
+        raise ValueError("source_head_required")
+
     # The branch record is created before its workspace copy.
     head_commit_id = source_commit.id if source_commit else None
+    owner_user_id = db.scalar(
+        select(ProjectModel.owner_user_id).where(ProjectModel.id == project_id)
+    )
     new_branch = RequirementBranchModel(
         project_id=project_id,
         name=req.name,
@@ -351,6 +402,7 @@ def create_branch(
         is_protected=False,
         is_default=False,
         created_by_user_id=user_id,
+        responsible_user_id=responsible_user_id or user_id or owner_user_id,
         status="active",
     )
     db.add(new_branch)
@@ -367,14 +419,69 @@ def create_branch(
     db.add(new_workspace)
     db.flush()
 
-    # Workspace content is restored from the selected source state.
-    if source_commit and source_commit.state_json:
+    # Workspace content is restored from the explicitly selected source state.
+    confirmations: list[dict[str, Any]] = []
+    source_state_hash: str | None = None
+    if req.source_mode == "workspace" and source_workspace is not None:
+        copy_workspace(db, source_workspace, new_workspace)
+        db.flush()
+        source_state = serialize_workspace(db, new_workspace)
+        source_state_hash = compute_state_hash(to_deterministic_json(source_state))
+        candidates = build_confirmation_entries(
+            db, source_workspace.id, source_state
+        )
+        confirmations = inherit_confirmations(
+            db,
+            project_id=project_id,
+            workspace_id=new_workspace.id,
+            branch_public_id=new_branch.public_id,
+            normalized_state=source_state,
+            candidates=candidates,
+        )
+    elif source_commit and source_commit.state_json:
         import json
         state_dict = json.loads(source_commit.state_json)
+        source_state_hash = source_commit.state_hash
         restore_workspace_from_state(db, new_workspace, state_dict)
+        db.flush()
+        restored_state = serialize_workspace(db, new_workspace)
+        confirmations = inherit_confirmations(
+            db,
+            project_id=project_id,
+            workspace_id=new_workspace.id,
+            branch_public_id=new_branch.public_id,
+            normalized_state=restored_state,
+            candidates=candidate_entries_from_commit(source_commit, db),
+        )
     elif source_workspace:
         copy_workspace(db, source_workspace, new_workspace)
+        db.flush()
+        copied_state = serialize_workspace(db, new_workspace)
+        candidates = build_confirmation_entries(
+            db, source_workspace.id, copied_state
+        )
+        confirmations = inherit_confirmations(
+            db,
+            project_id=project_id,
+            workspace_id=new_workspace.id,
+            branch_public_id=new_branch.public_id,
+            normalized_state=copied_state,
+            candidates=candidates,
+        )
 
+    db.flush()
+    new_branch.creation_metadata_json = {
+        "source_mode": req.source_mode
+        or ("commit" if req.source_commit_public_id else "head"),
+        "source_branch_public_id": src_branch.public_id if src_branch else None,
+        "source_commit_public_id": source_commit.public_id if source_commit else None,
+        "source_workspace_revision": (
+            req.source_workspace_revision if req.source_mode == "workspace" else None
+        ),
+        "source_state_hash": source_state_hash,
+        "confirmation_count": len(confirmations),
+        "confirmations": confirmations,
+    }
     db.flush()
 
     return get_branch_detail(db, project_id, new_branch.public_id, user_id)
@@ -412,6 +519,83 @@ def rename_branch(
     return get_branch_detail(db, project_id, branch.public_id, user_id)
 
 
+def transfer_branch_responsibility(
+    db: Session,
+    project_id: int,
+    branch_ref: str,
+    responsible_user_id: int,
+    user_id: int | None = None,
+) -> BranchDetailResponse:
+    """把普通分支转交给当前有效的 editor 及以上成员。
+
+    创建人历史保留在 ``created_by_user_id``，转交只改负责人。撤权或降权后成员不再是
+    有效成员，转交与后续写入都按当前成员关系判定。
+    """
+    from backend.database.model import AuditLogModel, ProjectMemberModel
+
+    branch, _workspace, _permissions = resolve_branch_context(
+        db, project_id, branch_ref, user_id
+    )
+    if branch is None:
+        raise ValueError(f"Branch '{branch_ref}' not found")
+    project = db.get(ProjectModel, project_id)
+    if project is None:
+        raise ValueError("project_not_found")
+
+    actor_role = None
+    if user_id is not None:
+        if project.owner_user_id == user_id:
+            actor_role = "owner"
+        else:
+            actor = db.scalars(
+                select(ProjectMemberModel).where(
+                    ProjectMemberModel.project_id == project_id,
+                    ProjectMemberModel.user_id == user_id,
+                    ProjectMemberModel.status == "active",
+                )
+            ).first()
+            actor_role = actor.role if actor else None
+    if actor_role not in ("owner", "admin"):
+        raise PermissionError("insufficient_project_role: only owner/admin can transfer")
+
+    if branch.is_protected or branch.is_default or branch.name == "main":
+        raise ValueError("protected_branch_not_transferable")
+
+    new_responsible_role = None
+    if project.owner_user_id == responsible_user_id:
+        new_responsible_role = "owner"
+    else:
+        target_member = db.scalars(
+            select(ProjectMemberModel).where(
+                ProjectMemberModel.project_id == project_id,
+                ProjectMemberModel.user_id == responsible_user_id,
+                ProjectMemberModel.status == "active",
+            )
+        ).first()
+        new_responsible_role = target_member.role if target_member else None
+    if new_responsible_role not in ("owner", "admin", "editor"):
+        raise ValueError("responsible_user_must_be_active_editor")
+
+    previous_responsible_user_id = branch.responsible_user_id
+    branch.responsible_user_id = responsible_user_id
+    db.add(
+        AuditLogModel(
+            project_id=project_id,
+            actor_user_id=user_id,
+            action_type="branch_responsibility_transferred",
+            summary=f"分支 {branch.name} 负责人变更",
+            target_type="branch",
+            target_id=branch.public_id,
+            payload={
+                "previous_responsible_user_id": previous_responsible_user_id,
+                "responsible_user_id": responsible_user_id,
+            },
+        )
+    )
+    db.flush()
+    return get_branch_detail(db, project_id, branch.public_id, user_id)
+
+
 def delete_branch(
     db: Session,
     project_id: int,
@@ -440,7 +624,49 @@ def delete_branch(
             f"'{active_mr.title}' (status: {active_mr.status})"
         )
 
-    db.delete(branch)
+    # End the lifecycle without deleting the row: MRs, commits and audit history keep
+    # stable references to the source/target branch identity.
+    branch.status = "deleted"
+    from sqlalchemy import update
+
+    from backend.database.model import (
+        ChoiceGroupModel,
+        ChoiceModel,
+        CollaborationTaskModel,
+    )
+
+    branch_workspace = db.scalars(
+        select(BranchWorkspaceModel).where(
+            BranchWorkspaceModel.branch_id == branch.id
+        )
+    ).first()
+    if branch_workspace is not None:
+        db.execute(
+            update(CollaborationTaskModel)
+            .where(
+                CollaborationTaskModel.workspace_id == branch_workspace.id,
+                CollaborationTaskModel.status == "open",
+            )
+            .values(status="superseded")
+        )
+        db.execute(
+            update(ChoiceGroupModel)
+            .where(
+                ChoiceGroupModel.workspace_id == branch_workspace.id,
+                ChoiceGroupModel.status.in_(
+                    ["open", "pending", "needs_confirmation"]
+                ),
+            )
+            .values(status="stale")
+        )
+        db.execute(
+            update(ChoiceModel)
+            .where(
+                ChoiceModel.workspace_id == branch_workspace.id,
+                ChoiceModel.status == "candidate",
+            )
+            .values(status="stale")
+        )
     db.flush()
 
     return {
@@ -502,3 +728,108 @@ def set_active_branch_preference(db: Session, project_id: int, user_id: int, bra
         pref.branch_name = branch_name
     db.flush()
     return branch_name
+
+
+async def _member_access(
+    session,
+    *,
+    project_public_id: str,
+    user_id: int,
+    delegation=None,
+):
+    from backend.application.access import load_principal, require_project_member
+
+    await load_principal(session, user_id)
+    if delegation is None:
+        return await require_project_member(session, project_public_id, user_id)
+    return await require_project_member(
+        session,
+        project_public_id,
+        user_id,
+        delegation=delegation,
+    )
+
+
+async def get_active_branch_preference_for_member(
+    session,
+    *,
+    project_public_id: str,
+    user_id: int,
+    delegation=None,
+) -> str:
+    access = await _member_access(
+        session,
+        project_public_id=project_public_id,
+        user_id=user_id,
+        delegation=delegation,
+    )
+    return await session.run_sync(
+        lambda db: get_active_branch_preference(db, access.project.id, user_id)
+    )
+
+
+async def set_active_branch_preference_for_member(
+    session,
+    *,
+    project_public_id: str,
+    user_id: int,
+    branch_name: str,
+    delegation=None,
+) -> str:
+    from backend.application.errors import ApplicationError
+
+    access = await _member_access(
+        session,
+        project_public_id=project_public_id,
+        user_id=user_id,
+        delegation=delegation,
+    )
+    try:
+        return await session.run_sync(
+            lambda db: set_active_branch_preference(
+                db, access.project.id, user_id, branch_name
+            )
+        )
+    except ValueError as error:
+        message = str(error)
+        if "not found" in message.lower():
+            raise ApplicationError(
+                "branch_not_found", 404, message
+            ) from error
+        raise ApplicationError("invalid_branch", 400, message) from error
+
+
+async def resolve_branch_head_public_id(
+    session,
+    *,
+    project_id: int,
+    branch_ref: str | None,
+    user_id: int | None,
+    required: bool = True,
+) -> str | None:
+    """Return the branch head commit public id or a stable business error."""
+    from backend.application.access import resolve_branch_access
+    from backend.application.errors import ApplicationError
+
+    access = await resolve_branch_access(
+        session,
+        project_id,
+        branch_ref,
+        user_id,
+        require_write=False,
+    )
+    branch = access.branch
+    if branch is None or branch.head_commit_id is None:
+        if required:
+            raise ApplicationError(
+                "branch_head_missing", 409, "branch_head_missing"
+            )
+        return None
+    commit = await session.get(RequirementCommitModel, branch.head_commit_id)
+    if commit is None:
+        if required:
+            raise ApplicationError(
+                "branch_head_missing", 409, "branch_head_missing"
+            )
+        return None
+    return commit.public_id

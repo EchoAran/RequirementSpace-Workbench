@@ -1,16 +1,9 @@
 from pydantic import BaseModel, Field
-from backend.api.base_schema import CamelModel
 
 
 class BlankProjectCreateRequest(BaseModel):
-    user_requirements: str = Field(min_length=1)
-    project_name: str | None = None
-    project_description: str | None = None
-    knowledge_workspace_id: str | None = None
-
-
-class BlankProjectCreateResponse(CamelModel):
-    project_id: str
-    project_name: str
-    project_description: str
-    message: str = "project_created"
+    name: str = Field(min_length=1, max_length=255)
+    initial_intent: str = Field(min_length=1)
+    description: str | None = None
+    initial_branch_name: str | None = Field(default=None, max_length=100)
+    knowledge_refs: list[str] = []

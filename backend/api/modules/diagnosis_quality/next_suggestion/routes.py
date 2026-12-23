@@ -100,28 +100,21 @@ async def rediagnose_next_suggestion(
     branch: str | None = Query(None),
 ):
     try:
-        _branch_obj, ws_obj, perms = await session.run_sync(
-            lambda s: resolve_branch_context(s, owned_project.id, branch, user.id)
-        )
-    except (ValueError, PermissionError) as error:
-        raise map_branch_error(error)
-
-    if not perms["can_write"]:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="branch_readonly_or_protected",
-        )
-
-    try:
-        ws_id = ws_obj.id
         async with llm_context_manager(user, session, project_id=owned_project.id):
-            return await next_suggestion_service.rediagnose_next_suggestion(
-                project_id=owned_project.id,
-                stage=request.stage,
+            from backend.api.modules.diagnosis_quality.public import (
+                rediagnose_next_suggestion_command,
+            )
+
+            return await rediagnose_next_suggestion_command(
                 session=session,
+                project_public_id=owned_project.public_id,
+                branch_ref=branch,
+                stage=request.stage,
+                user_id=user.id,
                 background_tasks=background_tasks,
-                public_project_id=owned_project.public_id,
-                workspace_id=ws_id,
+                delegated_connection_id=session.info.get(
+                    "delegated_connection_id"
+                ),
             )
     except ValueError as error:
         if str(error) == "project_not_found":
@@ -143,12 +136,12 @@ async def rediagnose_next_suggestion(
 )
 async def get_rediagnose_status(
     project_id: str,
-    background_tasks: BackgroundTasks,
     session: Annotated[AsyncSession, Depends(get_session)],
     user: Annotated[UserModel, Depends(get_current_user)],
     owned_project: Annotated[ProjectModel, Depends(require_owned_project)],
     stage: str = Query(pattern="^(what|how|scope|preview)$"),
     branch: str | None = Query(None),
+    execution_ref: str | None = Query(None),
 ):
     try:
         _branch_obj, ws_obj, _perms = await session.run_sync(
@@ -158,17 +151,14 @@ async def get_rediagnose_status(
         raise map_branch_error(error)
 
     try:
-        ws_id = ws_obj.id
-        async with llm_context_manager(user, session, project_id=owned_project.id):
-            return await next_suggestion_service.get_next_suggestion(
-                project_id=owned_project.id,
-                stage=stage,
-                session=session,
-                background_tasks=background_tasks,
-                public_project_id=owned_project.public_id,
-                include_perception=True,
-                workspace_id=ws_id,
-            )
+        return await next_suggestion_service.get_rediagnose_status(
+            project_id=owned_project.id,
+            stage=stage,
+            session=session,
+            public_project_id=owned_project.public_id,
+            workspace_id=ws_obj.id,
+            execution_ref=execution_ref,
+        )
     except ValueError as error:
         if str(error) == "project_not_found":
             raise HTTPException(

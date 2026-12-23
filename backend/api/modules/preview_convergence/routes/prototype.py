@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.dependencies.auth import get_current_user
@@ -28,10 +28,11 @@ PROTOTYPE_GENERATION_ERRORS = {
     response_model=PrototypePreviewResponse,
 )
 async def generate_prototype_preview(
+    request: Request,
     project_id: str,
     branch: str | None = Query(None),
     user: UserModel = Depends(get_current_user),
-    request: PrototypePreviewGenerateRequest | None = Body(default=None),
+    payload: PrototypePreviewGenerateRequest | None = Body(default=None),
     session: AsyncSession = Depends(get_session),
     llm_ctx=Depends(get_llm_context),
     owned_project: ProjectModel = Depends(require_owned_project),
@@ -47,11 +48,16 @@ async def generate_prototype_preview(
         return await get_prototype_generation_service().start_generation(
             project_id=owned_project.id,
             branch_ref=branch_ref,
+            requested_by_user_id=user.id,
+            requested_by_connection_id=getattr(
+                request.state, "oauth_connection_id", None
+            ),
             force_regenerate=(
-                request.force_regenerate
-                if request is not None
+                payload.force_regenerate
+                if payload is not None
                 else True
             ),
+            llm_context=llm_ctx,
         )
     except ValueError as error:
         if str(error) == "project_not_found":
@@ -77,7 +83,6 @@ async def get_latest_prototype_preview(
     branch: str | None = Query(None),
     user: UserModel = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
-    llm_ctx=Depends(get_llm_context),
     owned_project: ProjectModel = Depends(require_owned_project)):
     try:
         from backend.api.modules.version_control.public import resolve_branch_context
@@ -94,10 +99,19 @@ async def get_latest_prototype_preview(
         if latest is None:
             return PrototypePreviewNotFoundResponse(project_id=owned_project.public_id)
         if latest.status == "generating":
-            get_prototype_generation_service().ensure_generation_running(
-                latest.prototype_id,
-                owned_project.id,
-            )
+            from backend.api.dependencies.llm import llm_context_manager
+
+            async with llm_context_manager(
+                user,
+                session,
+                project_id=owned_project.id,
+                require_config=False,
+            ) as llm_ctx:
+                get_prototype_generation_service().ensure_generation_running(
+                    latest.prototype_id,
+                    owned_project.id,
+                    llm_context=llm_ctx,
+                )
         return latest
     except ValueError as error:
         if str(error) == "project_not_found":

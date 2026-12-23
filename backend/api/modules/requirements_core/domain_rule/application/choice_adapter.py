@@ -93,58 +93,24 @@ class RuleGenerationChoiceAdapter(BaseGenerationChoiceAdapter):
         workspace_id = kwargs["workspace_id"]
         rules_data = payload.get("rules", [])
 
-        models_by_temp_id: dict[str, DomainRuleModel] = {}
-        for r in rules_data:
-            model = DomainRuleModel(
-                project_id=project_id,
-                workspace_id=workspace_id,
-                title=r["title"].strip(),
-                statement=r["statement"].strip(),
-                origin=RuleOrigin.AI_GENERATED.value,
-                confirmation_status=r.get(
-                    "confirmation_status", ConfirmationStatus.AI_ASSUMPTION.value
-                ),
-            )
-            session.add(model)
-            models_by_temp_id[r["temp_id"]] = model
+        from backend.api.modules.requirements_core.application.generation_operations import (
+            RULE_MERGE,
+            rule_draft_operations,
+        )
+        from backend.api.modules.requirements_core.application.operations import (
+            apply_requirement_operations,
+        )
 
-        await session.flush()
-
-        for r in rules_data:
-            model = models_by_temp_id[r["temp_id"]]
-            parent_ref = r.get("parent_rule_ref")
-            if parent_ref:
-                if parent_ref in models_by_temp_id:
-                    model.parent_rule_id = models_by_temp_id[parent_ref].id
-                else:
-                    stmt = sa.select(DomainRuleModel).where(
-                        DomainRuleModel.project_id == project_id,
-                        DomainRuleModel.logical_uuid == parent_ref,
-                    )
-                    stmt = stmt.where(DomainRuleModel.workspace_id == workspace_id)
-                    res = await session.execute(stmt)
-                    existing_parent = res.scalar_one_or_none()
-                    if existing_parent:
-                        model.parent_rule_id = existing_parent.id
-                    else:
-                        raise ValueError(
-                            f"invalid_parent_rule_ref: parent rule '{parent_ref}' not found"
-                        )
-
-            for link in canonicalize_rule_source_links(r.get("source_links", [])):
-                session.add(
-                    RuleLinkModel(
-                        project_id=project_id,
-                        workspace_id=workspace_id,
-                        rule_id=model.id,
-                        target_kind=link["target_kind"],
-                        target_logical_uuid=link["target_logical_uuid"],
-                        link_purpose=RuleLinkPurpose.SOURCE.value,
-                        context_text=link.get("context_text", ""),
-                    )
-                )
-
-        await session.flush()
+        # 声明的 merge 语义：新增规则与来源关联，既有规则保持不变。
+        await apply_requirement_operations(
+            session,
+            project_id=project_id,
+            workspace_id=workspace_id,
+            operations=rule_draft_operations(
+                payload, canonicalize_links=canonicalize_rule_source_links
+            ),
+            confirmation_status=ConfirmationStatus.AI_ASSUMPTION.value,
+        )
 
         return {
             "project_id": project_id,
@@ -175,10 +141,11 @@ class RuleGenerationChoiceAdapter(BaseGenerationChoiceAdapter):
     ) -> tuple[bool, str | None]:
         payload = choice.payload or {}
         rules = payload.get("rules", [])
-        workspace_id = payload["workspace_id"]
         candidate_hash = payload.get("source_context_hash")
         group = await session.get(ChoiceGroupModel, choice.choice_group_id)
         project_id = group.project_id
+        # 归属以候选组为准：载荷里的 workspace_id 是生成时的记录，不用于定位工作区。
+        workspace_id = group.workspace_id
 
         # The stored source hash is authoritative for candidate freshness.
         if candidate_hash and project_id:

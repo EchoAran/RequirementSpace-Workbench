@@ -329,6 +329,12 @@ class ProjectModel(TimestampMixin, Base):
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str] = mapped_column(Text, default="", nullable=False)
     content_locale: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    merge_policy: Mapped[str] = mapped_column(
+        String(30), default="owner_managed", server_default="owner_managed", nullable=False
+    )
+    policy_revision: Mapped[int] = mapped_column(
+        Integer, default=1, server_default="1", nullable=False
+    )
 
     @validates("content_locale")
     def validate_content_locale(self, key, value):
@@ -534,6 +540,7 @@ class PerceptionJobModel(TimestampMixin, Base):
         nullable=False,
     )
     context_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    input_basis_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     status: Mapped[str] = mapped_column(String(50), nullable=False)
     result_slot_payload: Mapped[dict | None] = mapped_column(
         JSON,
@@ -598,7 +605,14 @@ class RequirementBranchModel(TimestampMixin, Base):
         nullable=True,
         index=True,
     )
+    # 分支负责人：当前负责编辑该分支的用户；创建人只作为不可变历史来源保留在上面的字段。
+    responsible_user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id"),
+        nullable=False,
+        index=True,
+    )
     status: Mapped[str] = mapped_column(String(50), default="active", nullable=False)
+    creation_metadata_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     # Relationships
     project: Mapped[ProjectModel] = relationship(back_populates="branches")
@@ -786,6 +800,11 @@ class BranchWorkspaceModel(TimestampMixin, Base):
     )
     user_requirements: Mapped[str] = mapped_column(Text, default="", nullable=False)
     kano_status: Mapped[str] = mapped_column(String(50), default="missing", nullable=False)
+    # 正式 Kano 决定（kano_status）与生成运行状态分离，允许已有 skipped/generated
+    # 决定与正在生成/生成失败并存。run_id 用于拒绝旧生成回调覆盖新的运行。
+    kano_generation_status: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    kano_generation_run_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    kano_generation_draft_id: Mapped[str | None] = mapped_column(String(50), nullable=True)
     unlocked_stages: Mapped[str] = mapped_column(String(255), default="", nullable=False)
     model_revision: Mapped[int] = mapped_column(
         Integer,
@@ -1853,6 +1872,12 @@ class GenerativeDraftModel(TimestampMixin, Base):
     draft_id: Mapped[str] = mapped_column(String(50), nullable=False, unique=True, index=True)
     draft_type: Mapped[str] = mapped_column(String(50), nullable=False)
     payload: Mapped[dict] = mapped_column(JSON, nullable=False)
+    # 建项草稿/建项选择组的原子认领：一次草稿最多落地一次，成功后记录本次解析结果供等价请求收敛。
+    resolved_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    resolution_payload: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     project: Mapped[ProjectModel | None] = relationship(back_populates="generative_drafts")
     owner: Mapped[UserModel] = relationship(back_populates="generative_drafts")
@@ -2030,6 +2055,15 @@ class CollaborationTaskModel(TimestampMixin, Base):
         nullable=False,
     )
     task_type: Mapped[str] = mapped_column(String(50), nullable=False)  # confirm_node
+    public_ref: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True)
+    workspace_id: Mapped[int | None] = mapped_column(
+        ForeignKey("branch_workspaces.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    branch_public_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    target_logical_uuid: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    model_revision: Mapped[int | None] = mapped_column(Integer, nullable=True)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     target_type: Mapped[str | None] = mapped_column(String(50), nullable=True)
@@ -2045,6 +2079,12 @@ class CollaborationTaskModel(TimestampMixin, Base):
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
     )
+    completed_by_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    decision_source: Mapped[str | None] = mapped_column(String(30), nullable=True)
     content_snapshot: Mapped[dict | list | None] = mapped_column(JSON, nullable=True)
     content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     decision_note: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -2055,6 +2095,47 @@ class CollaborationTaskModel(TimestampMixin, Base):
     project: Mapped[ProjectModel] = relationship(foreign_keys=[project_id])
     creator: Mapped[UserModel] = relationship(foreign_keys=[created_by_user_id])
     assignee: Mapped[UserModel] = relationship(foreign_keys=[assigned_to_user_id])
+    completed_by: Mapped[UserModel | None] = relationship(foreign_keys=[completed_by_user_id])
+
+    @property
+    def stable_public_ref(self) -> str:
+        return self.public_ref or f"task_{self.id}"
+
+
+class ConfirmationBindingModel(TimestampMixin, Base):
+    """当前生效的确认决定：工作区 + 对象逻辑身份 + 内容指纹的唯一绑定。"""
+
+    __tablename__ = "confirmation_bindings"
+    __table_args__ = (
+        UniqueConstraint(
+            "workspace_id",
+            "kind",
+            "logical_uuid",
+            name="uq_confirmation_binding_workspace_target",
+        ),
+        Index("idx_confirmation_binding_project", "project_id"),
+        Index("idx_confirmation_binding_task", "task_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    workspace_id: Mapped[int] = mapped_column(
+        ForeignKey("branch_workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    kind: Mapped[str] = mapped_column(String(50), nullable=False)
+    logical_uuid: Mapped[str] = mapped_column(String(36), nullable=False)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    task_id: Mapped[int] = mapped_column(
+        ForeignKey("collaboration_tasks.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+
+    task: Mapped[CollaborationTaskModel] = relationship(foreign_keys=[task_id])
+
 
 
 class ProjectLLMConfigModel(TimestampMixin, Base):
@@ -2275,7 +2356,7 @@ class ProjectGenerationStrategyConfigModel(TimestampMixin, Base):
     updated_by: Mapped[UserModel | None] = relationship(foreign_keys=[updated_by_user_id])
 
 
-from sqlalchemy import event, text
+from sqlalchemy import event
 
 # ============================================================
 # Merge Request Models (Phase 5)
@@ -2346,6 +2427,8 @@ class MergeRequestModel(TimestampMixin, Base):
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
     )
+    target_model_revision: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    policy_revision: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     project: Mapped[ProjectModel] = relationship(foreign_keys=[project_id])
     source_branch: Mapped[RequirementBranchModel] = relationship(foreign_keys=[source_branch_id])
@@ -2419,6 +2502,18 @@ class MergeReviewModel(TimestampMixin, Base):
     stale_target_head_id: Mapped[int | None] = mapped_column(
         ForeignKey("requirement_commits.id", ondelete="CASCADE"),
         nullable=True,
+    )
+    reviewed_source_head_id: Mapped[int | None] = mapped_column(
+        ForeignKey("requirement_commits.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    reviewed_target_head_id: Mapped[int | None] = mapped_column(
+        ForeignKey("requirement_commits.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    policy_revision: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    review_revision: Mapped[int] = mapped_column(
+        Integer, default=1, server_default="1", nullable=False
     )
 
     merge_request: Mapped[MergeRequestModel] = relationship(back_populates="reviews")
@@ -2494,6 +2589,10 @@ class OperationReceiptModel(Base):
     # 首次成功提交的版本元数据：重放时原样呈现，避免丢失 X-Model-Revision/活动游标。
     model_revision: Mapped[int | None] = mapped_column(Integer, nullable=True)
     activity_cursor: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    # 生命周期动作的稳定身份事实：原始请求定位与该资源当时的归属，用于对象消失后
+    # 在适用当前权限下恢复身份并回放原回执（不保存"旧允许结论"）。
+    resource_alias: Mapped[str | None] = mapped_column(String(200), nullable=True, index=True)
+    resource_owner_user_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=beijing_now,
@@ -2553,24 +2652,139 @@ class ActivityEventModel(Base):
     )
 
 
-@event.listens_for(ProjectModel, 'after_insert')
-def auto_create_project_owner_member(mapper, connection, target):
-    res = connection.execute(
-        text("SELECT 1 FROM project_members WHERE project_id = :project_id AND user_id = :user_id"),
-        {"project_id": target.id, "user_id": target.owner_user_id}
+class OAuthClientModel(TimestampMixin, Base):
+    """委托授权客户端登记（RFC 7591 动态登记，或部署预登记）。
+
+    客户端只持有公开 client_id；机密客户端另存 Argon2 密码摘要。业务用户、角色和
+    项目成员关系不在本表复制。
+    """
+
+    __tablename__ = "oauth_clients"
+    __table_args__ = (
+        UniqueConstraint("client_id", name="uq_oauth_clients_client_id"),
     )
-    if not res.fetchone():
-        now = beijing_now()
-        connection.execute(
-            text(
-                "INSERT INTO project_members (project_id, user_id, role, status, joined_at, created_at, updated_at) "
-                "VALUES (:project_id, :user_id, 'owner', 'active', :joined_at, :created_at, :updated_at)"
-            ),
-            {
-                "project_id": target.id,
-                "user_id": target.owner_user_id,
-                "joined_at": target.created_at or now,
-                "created_at": target.created_at or now,
-                "updated_at": target.updated_at or now,
-            }
-        )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    client_id: Mapped[str] = mapped_column(String(120), nullable=False)
+    client_name: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    redirect_uris_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    grant_types_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    scope: Mapped[str] = mapped_column(String(1000), nullable=False, default="")
+    token_endpoint_auth_method: Mapped[str] = mapped_column(
+        String(50), nullable=False, default="none"
+    )
+    client_secret_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_by_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+
+class OAuthConnectionModel(TimestampMixin, Base):
+    """一次用户同意的委托连接：业务身份、客户端、scope、项目限制与撤销状态。"""
+
+    __tablename__ = "oauth_connections"
+    __table_args__ = (
+        UniqueConstraint("public_id", name="uq_oauth_connections_public_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(String(40), nullable=False)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    client_id: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
+    client_name: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    resource: Mapped[str] = mapped_column(String(500), nullable=False)
+    scopes_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    project_access_mode: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="all"
+    )
+    project_ids_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_used_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
+class OAuthAuthorizationCodeModel(TimestampMixin, Base):
+    """一次性授权码；只保存摘要、PKCE 挑战与已同意的连接。"""
+
+    __tablename__ = "oauth_authorization_codes"
+    __table_args__ = (
+        UniqueConstraint("code_hash", name="uq_oauth_authorization_codes_code_hash"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    code_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    client_id: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    connection_id: Mapped[int] = mapped_column(
+        ForeignKey("oauth_connections.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    redirect_uri: Mapped[str] = mapped_column(String(1000), nullable=False)
+    scope: Mapped[str] = mapped_column(String(1000), nullable=False, default="")
+    resource: Mapped[str] = mapped_column(String(500), nullable=False)
+    code_challenge: Mapped[str] = mapped_column(String(128), nullable=False)
+    code_challenge_method: Mapped[str] = mapped_column(
+        String(10), nullable=False, default="S256"
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
+class OAuthTokenModel(TimestampMixin, Base):
+    """委托访问令牌与刷新令牌摘要；audience、scope、连接与撤销状态逐枚记录。"""
+
+    __tablename__ = "oauth_tokens"
+    __table_args__ = (
+        UniqueConstraint("access_token_hash", name="uq_oauth_tokens_access_hash"),
+        UniqueConstraint("refresh_token_hash", name="uq_oauth_tokens_refresh_hash"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    connection_id: Mapped[int] = mapped_column(
+        ForeignKey("oauth_connections.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    client_id: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
+    access_token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    refresh_token_hash: Mapped[str | None] = mapped_column(
+        String(64), nullable=True
+    )
+    scope: Mapped[str] = mapped_column(String(1000), nullable=False, default="")
+    resource: Mapped[str] = mapped_column(String(500), nullable=False)
+    access_expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    refresh_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # 轮换后保留旧行用于重用检测；显式撤销与轮换分开记录。
+    refresh_rotated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    access_revoked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    refresh_revoked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )

@@ -517,6 +517,21 @@ export function ConfirmationWorkspace() {
                             {t('confirmationWorkspace.taskStatus.' + task.status)}
                           </span>
 
+                          {task.status !== 'open' && task.decisionSource && (
+                            <span
+                              data-testid={`task-decision-source-${task.id}`}
+                              className="text-[10px] font-semibold text-slate-500"
+                            >
+                              {t(
+                                'confirmationWorkspace.decisionSource.' +
+                                  task.decisionSource
+                              )}
+                              {' · '}
+                              {t('confirmationWorkspace.completedBy')}{' '}
+                              {task.completedByEmail || task.completedByUserId}
+                            </span>
+                          )}
+
                           {/* Content changed notification */}
                           {task.contentChanged && (
                             <span className="flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full">

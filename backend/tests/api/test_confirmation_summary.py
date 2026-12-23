@@ -7,10 +7,12 @@ from sqlalchemy.pool import StaticPool
 from backend.database.database import Base, get_session
 from backend.database.model import (
     ActorModel,
+    BranchWorkspaceModel,
     CollaborationTaskModel,
     FeatureModel,
     ProjectMemberModel,
     ProjectModel,
+    RequirementBranchModel,
 )
 from backend.main import app
 
@@ -66,6 +68,10 @@ async def test_confirmation_summary_workflow(test_db):
         )
         session.add(project)
         await session.commit()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
+        await session.commit()
         project_id = project.id
         project_public_id = project.public_id
 
@@ -73,8 +79,29 @@ async def test_confirmation_summary_workflow(test_db):
         session.add(reviewer_member)
 
         # 1. Add some nodes with ai_assumption status
-        actor = ActorModel(project_id=project_id, name="Actor 1", description="desc", confirmation_status="ai_assumption")
-        feat = FeatureModel(project_id=project_id, name="Feature 1", description="desc", confirmation_status="ai_assumption")
+        branch = RequirementBranchModel(
+            project_id=project_id,
+            name="main",
+            public_id="summary-main",
+            responsible_user_id=owner_id,
+            is_protected=True,
+            is_default=True,
+            status="active",
+            created_by_user_id=owner_id,
+        )
+        session.add(branch)
+        await session.flush()
+        workspace = BranchWorkspaceModel(
+            project_id=project_id,
+            branch_id=branch.id,
+            user_requirements="Requirement details.",
+            kano_status="missing",
+            unlocked_stages="",
+        )
+        session.add(workspace)
+        await session.flush()
+        actor = ActorModel(project_id=project_id, workspace_id=workspace.id, name="Actor 1", description="desc", confirmation_status="ai_assumption")
+        feat = FeatureModel(project_id=project_id, workspace_id=workspace.id, name="Feature 1", description="desc", confirmation_status="ai_assumption")
         session.add(actor)
         session.add(feat)
         await session.commit()
@@ -87,8 +114,10 @@ async def test_confirmation_summary_workflow(test_db):
             status="open",
             created_by_user_id=owner_id,
             assigned_to_user_id=reviewer_id,
+            workspace_id=workspace.id,
             target_type="actor",
             target_id=str(actor.id),
+            target_logical_uuid=actor.logical_uuid,
         )
         task2 = CollaborationTaskModel(
             project_id=project_id,
@@ -97,8 +126,10 @@ async def test_confirmation_summary_workflow(test_db):
             status="rejected",
             created_by_user_id=owner_id,
             assigned_to_user_id=reviewer_id,
+            workspace_id=workspace.id,
             target_type="feature",
             target_id=str(feat.id),
+            target_logical_uuid=feat.logical_uuid,
         )
         session.add(task1)
         session.add(task2)
@@ -106,7 +137,10 @@ async def test_confirmation_summary_workflow(test_db):
 
     # Query summary
     client.cookies.set("auth_session", owner_cookie)
-    res = client.get(f"/api/projects/{project_public_id}/confirmation-summary")
+    res = client.get(
+        f"/api/projects/{project_public_id}/confirmation-summary",
+        params={"branch": "summary-main"},
+    )
     assert res.status_code == 200
     data = res.json()
     assert data["aiAssumptionCount"] == 2

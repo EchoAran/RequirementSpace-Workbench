@@ -9,7 +9,14 @@ from backend.api.dependencies.ownership import (
     require_owned_project as require_owned_project,
     require_project_member,
 )
-from backend.api.modules.project_lifecycle.public import DraftRegenerateRequest
+from backend.api.base_schema import DraftRegenerateRequest
+from backend.api.modules.requirements_core.application.single_operations import (
+    execute_typed_single_operation,
+)
+from backend.api.modules.requirements_core.application.operations import (
+    apply_requirement_operations,
+    stable_ref,
+)
 from backend.api.modules.requirements_core.flow.application.flow_generation_service import FlowGenerationService
 from backend.api.modules.requirements_core.flow.application.flow_object_usage_service import FlowObjectUsageService
 from backend.api.modules.requirements_core.flow.application.flow_service import FlowService
@@ -74,12 +81,15 @@ async def create_flow(
         )
 
     try:
-        ws_id = ws_obj.id
-        return await flow_service.create_flow(
+        return await execute_typed_single_operation(
+            session,
+            action="requirement.flow.create",
             project_id=owned_project.id,
-            req=request,
-            session=session,
-            workspace_id=ws_id,
+            project_public_id=project_id,
+            workspace_id=ws_obj.id,
+            body=request.model_dump(mode="json") if request else {},
+            path={"project_id": project_id},
+            actor_user_id=user.id,
         )
     except ValueError as error:
         raise HTTPException(
@@ -122,13 +132,15 @@ async def update_flow(
         )
 
     try:
-        ws_id = ws_obj.id
-        return await flow_service.update_flow(
+        return await execute_typed_single_operation(
+            session,
+            action="requirement.flow.update",
             project_id=owned_project.id,
-            flow_id=flow_id,
-            req=request,
-            session=session,
-            workspace_id=ws_id,
+            project_public_id=project_id,
+            workspace_id=ws_obj.id,
+            body=request.model_dump(mode="json") if request else {},
+            path={"project_id": project_id, "flow_id": flow_id},
+            actor_user_id=user.id,
         )
     except ValueError as error:
         err_msg = str(error)
@@ -174,12 +186,15 @@ async def delete_flow(
         )
 
     try:
-        ws_id = ws_obj.id
-        return await flow_service.delete_flow(
+        return await execute_typed_single_operation(
+            session,
+            action="requirement.flow.delete",
             project_id=owned_project.id,
-            flow_id=flow_id,
-            session=session,
-            workspace_id=ws_id,
+            project_public_id=project_id,
+            workspace_id=ws_obj.id,
+            body={},
+            path={"project_id": project_id, "flow_id": flow_id},
+            actor_user_id=user.id,
         )
     except ValueError as error:
         raise HTTPException(
@@ -272,13 +287,15 @@ async def create_flow_step(
         )
 
     try:
-        ws_id = ws_obj.id
-        return await flow_service.create_flow_step(
+        return await execute_typed_single_operation(
+            session,
+            action="requirement.flow_step.create",
             project_id=owned_project.id,
-            flow_id=flow_id,
-            req=request,
-            session=session,
-            workspace_id=ws_id,
+            project_public_id=project_id,
+            workspace_id=ws_obj.id,
+            body=request.model_dump(mode="json") if request else {},
+            path={"project_id": project_id, "flow_id": flow_id},
+            actor_user_id=user.id,
         )
     except ValueError as error:
         raise HTTPException(
@@ -321,13 +338,15 @@ async def reorder_flow_steps(
         )
 
     try:
-        ws_id = ws_obj.id
-        return await flow_service.reorder_flow_steps(
+        return await execute_typed_single_operation(
+            session,
+            action="requirement.flow_step.reorder",
             project_id=owned_project.id,
-            flow_id=flow_id,
-            req=request,
-            session=session,
-            workspace_id=ws_id,
+            project_public_id=project_id,
+            workspace_id=ws_obj.id,
+            body=request.model_dump(mode="json") if request else {},
+            path={"project_id": project_id, "flow_id": flow_id},
+            actor_user_id=user.id,
         )
     except ValueError as error:
         status = 404 if str(error) == "flow_not_found" else 400
@@ -372,14 +391,15 @@ async def update_flow_step(
         )
 
     try:
-        ws_id = ws_obj.id
-        return await flow_service.update_flow_step(
+        return await execute_typed_single_operation(
+            session,
+            action="requirement.flow_step.update",
             project_id=owned_project.id,
-            flow_id=flow_id,
-            step_id=step_id,
-            req=request,
-            session=session,
-            workspace_id=ws_id,
+            project_public_id=project_id,
+            workspace_id=ws_obj.id,
+            body=request.model_dump(mode="json") if request else {},
+            path={"project_id": project_id, "flow_id": flow_id, "step_id": step_id},
+            actor_user_id=user.id,
         )
     except ValueError as error:
         status = 404 if "not_found" in str(error) else 400
@@ -423,13 +443,15 @@ async def delete_flow_step(
         )
 
     try:
-        ws_id = ws_obj.id
-        return await flow_service.delete_flow_step(
+        return await execute_typed_single_operation(
+            session,
+            action="requirement.flow_step.delete",
             project_id=owned_project.id,
-            flow_id=flow_id,
-            step_id=step_id,
-            session=session,
-            workspace_id=ws_id,
+            project_public_id=project_id,
+            workspace_id=ws_obj.id,
+            body={},
+            path={"project_id": project_id, "flow_id": flow_id, "step_id": step_id},
+            actor_user_id=user.id,
         )
     except ValueError as error:
         raise HTTPException(
@@ -471,13 +493,15 @@ async def create_flow_transition(
             detail="Branch is read-only or protected; main branch can only be evolved via Merge Requests",
         )
 
-    ws_id = ws_obj.id
-    return await flow_transition_service.create_transition(
+    return await execute_typed_single_operation(
+        session,
+        action="requirement.flow_transition.create",
         project_id=owned_project.id,
-        flow_id=flow_id,
-        request=request,
-        session=session,
-        workspace_id=ws_id,
+        project_public_id=project_id,
+        workspace_id=ws_obj.id,
+        body=request.model_dump(mode="json") if request else {},
+        path={"project_id": project_id, "flow_id": flow_id},
+        actor_user_id=user.id,
     )
 
 
@@ -558,14 +582,19 @@ async def update_flow_transition(
             detail="Branch is read-only or protected; main branch can only be evolved via Merge Requests",
         )
 
-    ws_id = ws_obj.id
-    return await flow_transition_service.update_transition(
+    return await execute_typed_single_operation(
+        session,
+        action="requirement.flow_transition.update",
         project_id=owned_project.id,
-        flow_id=flow_id,
-        transition_id=transition_id,
-        request=request,
-        session=session,
-        workspace_id=ws_id,
+        project_public_id=project_id,
+        workspace_id=ws_obj.id,
+        body=request.model_dump(mode="json") if request else {},
+        path={
+            "project_id": project_id,
+            "flow_id": flow_id,
+            "transition_id": transition_id,
+        },
+        actor_user_id=user.id,
     )
 
 
@@ -593,15 +622,20 @@ async def delete_flow_transition(
             detail="Branch is read-only or protected; main branch can only be evolved via Merge Requests",
         )
 
-    ws_id = ws_obj.id
-    await flow_transition_service.delete_transition(
+    return await execute_typed_single_operation(
+        session,
+        action="requirement.flow_transition.delete",
         project_id=owned_project.id,
-        flow_id=flow_id,
-        transition_id=transition_id,
-        session=session,
-        workspace_id=ws_id,
+        project_public_id=project_id,
+        workspace_id=ws_obj.id,
+        body={},
+        path={
+            "project_id": project_id,
+            "flow_id": flow_id,
+            "transition_id": transition_id,
+        },
+        actor_user_id=user.id,
     )
-    return {"status": "ok"}
 
 
 # Generation Router

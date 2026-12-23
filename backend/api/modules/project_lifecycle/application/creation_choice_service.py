@@ -13,13 +13,9 @@ from backend.api.modules.decision_workflow.public import (
     GenerationCandidate,
     GenerationChoiceSettings,
     GenerativeDraftStore,
-    build_choice_group_response,
     get_generation_choice_applier,
     run_candidate_generation,
 )
-from backend.api.modules.project_lifecycle.application.blank_service import BlankProjectService
-from backend.api.modules.project_lifecycle.application.contracts import CreateBlankProjectCommand
-from backend.api.modules.project_lifecycle.application.creation_service import ProjectCreationService
 from backend.core.llm_locale_validation import LLMContentLocaleMismatchError
 from backend.database.model import ChoiceGroupModel, ChoiceModel
 
@@ -102,21 +98,21 @@ class ProjectCreationChoiceAdapter(BaseGenerationChoiceAdapter):
         )
 
     async def apply_candidate(self, payload: dict, session: AsyncSession, **kwargs) -> dict:
-        """Persist the payload to real ProjectModel / ActorModel / FeatureModel."""
+        """把候选内容替换进命令指定的工作区。
+
+        已有项目接收创建型候选必须带显式目标分支（``workspace_id``）；不再自行选择默认
+        工作区，替换语义由候选声明的 overwrite 行为表达。
+        """
         project_id = kwargs.get("project_id")
-        owner_user_id = kwargs.get("owner_user_id")
-        if project_id is not None:
-            project = await self._service._apply_project_creation_draft_to_existing_project(
-                project_id=project_id,
-                draft=payload,
-                session=session,
-            )
-        else:
-            project = await self._service._persist_project_creation_draft(
-                draft=payload,
-                owner_user_id=owner_user_id,
-                session=session,
-            )
+        workspace_id = kwargs.get("workspace_id")
+        if project_id is None or workspace_id is None:
+            raise ValueError("creation_choice_requires_explicit_workspace")
+        project = await self._service.apply_creation_payload_to_existing_project(
+            project_id=project_id,
+            payload=payload,
+            workspace_id=workspace_id,
+            session=session,
+        )
         return {
             "project_id": project.public_id,
             "project_name": project.name,
@@ -186,6 +182,14 @@ class ProjectCreationChoiceAdapter(BaseGenerationChoiceAdapter):
 
 ONBOARDING_DRAFT_TYPE = "project_creation_choice_group"
 
+DEFERRED_PROJECT_NAME_LIMIT = 60
+
+
+def _deferred_project_name(payload: dict) -> str:
+    """暂缓建项的名称取调用方原始意图的首段，不额外调用模型补全。"""
+    intent = " ".join(str(payload.get("user_requirements") or "").split())
+    return intent[:DEFERRED_PROJECT_NAME_LIMIT] or "未命名需求空间"
+
 
 class ProjectCreationChoiceGroupService:
     """Manages choice groups stored in GenerativeDraftModel during onboarding.
@@ -197,7 +201,6 @@ class ProjectCreationChoiceGroupService:
     def __init__(self):
         self._settings = GenerationChoiceSettings.from_env()
         self._adapter = ProjectCreationChoiceAdapter()
-        self._blank_project_service = BlankProjectService()
         # Register applier for project_creation if not already done
         applier = get_generation_choice_applier()
         if "project_creation" not in applier._adapter_classes:
@@ -247,6 +250,7 @@ class ProjectCreationChoiceGroupService:
             deduped=deduped,
             status_detail=status_detail,
             choices=choices,
+            knowledge_workspace_id=knowledge_workspace_id,
         )
 
         # Save to GenerativeDraftModel
@@ -430,6 +434,7 @@ class ProjectCreationChoiceGroupService:
         deduped,
         status_detail: dict,
         choices: list[dict],
+        knowledge_workspace_id: str | None = None,
     ) -> dict:
         context_hash = hashlib.sha256(
             json.dumps(
@@ -443,6 +448,7 @@ class ProjectCreationChoiceGroupService:
             "draft_type": ONBOARDING_DRAFT_TYPE,
             "generation_type": "project_creation",
             "user_requirements": user_requirements,
+            "knowledge_workspace_id": knowledge_workspace_id,
             "candidate_count": result.total_count,
             "success_count": len(deduped),
             "failure_count": result.failure_count,
@@ -489,25 +495,56 @@ class ProjectCreationChoiceGroupService:
         self,
         group_id: str,
         choice_id: str,
-        owner_user_id: int,
         session: AsyncSession | None = None,
     ) -> dict:
-        """Accept a choice from an onboarding choice group.
+        """接受创建前候选：初始化项目并把候选内容写入新的可编辑分支。
 
-        1. Load the group
-        2. Find the choice
-        3. Call _persist_project_creation_draft to create the real project
-        4. Mark choice accepted, siblings rejected, group resolved
-        5. Return project info
+        草稿解析由原子认领约束：接受与暂缓争用同一草稿时只有一个会建项；同一候选的
+        等价请求收敛到原成功，不同候选或相反类别得到明确冲突。
         """
+        from backend.api.modules.project_lifecycle.application.creation_claim import (
+            RESOLUTION_ACCEPTED,
+            claim_creation_draft,
+            creation_resolution_hook,
+            load_draft,
+            save_draft_payload,
+        )
+        from backend.api.modules.project_lifecycle.application.provision_service import (
+            ProjectProvisionService,
+            ProvisionProjectCommand,
+            provision_actor,
+            provision_result_payload,
+        )
+        from backend.application.operations import register_finalize_hook
 
-        payload = await GenerativeDraftStore.get_draft(group_id, owner_user_id, session)
-        if payload.get("draft_type") != ONBOARDING_DRAFT_TYPE:
+        owner_user_id = provision_actor(session)
+
+        def require_candidate(payload: dict | None) -> None:
+            for c in (payload or {}).get("choices") or []:
+                if c.get("id") == choice_id:
+                    return
+            raise ValueError("choice_not_found")
+
+        # 认领先于读取载荷：写事务已确定，草稿状态与候选引用都在同一权威快照内判定。
+        resolution = await claim_creation_draft(
+            session,
+            group_id,
+            owner_user_id,
+            kind=RESOLUTION_ACCEPTED,
+            subject_id=choice_id,
+            kind_conflict_code="choice_group_already_deferred",
+            verify_subject=require_candidate,
+        )
+        if resolution is not None:
+            return dict(resolution.result)
+
+        draft_type, payload = await load_draft(session, group_id, owner_user_id)
+        if draft_type != ONBOARDING_DRAFT_TYPE:
             raise ValueError("invalid_onboarding_draft_type")
+
         if payload.get("status") != "open":
             raise ValueError("choice_group_not_open")
 
-        # Find the choice
         target_choice = None
         for c in payload.get("choices", []):
             if c["id"] == choice_id:
@@ -518,26 +555,29 @@ class ProjectCreationChoiceGroupService:
         if target_choice.get("status") != "candidate":
             raise ValueError("choice_not_candidate")
 
-        # Persist the project
-        service = ProjectCreationService()
-        project = await service._persist_project_creation_draft(
-            draft=target_choice["payload"],
-            owner_user_id=owner_user_id,
-            session=session,
+        candidate = target_choice.get("payload") or {}
+        project_preview = candidate.get("project_preview") or {}
+        knowledge_workspace_id = candidate.get("knowledge_workspace_id")
+        provisioned = await ProjectProvisionService().provision(
+            ProvisionProjectCommand(
+                name=project_preview.get("project_name") or "",
+                description=project_preview.get("project_description") or "",
+                initial_intent=(
+                    candidate.get("user_requirements")
+                    or payload.get("user_requirements", "")
+                ),
+                knowledge_refs=(
+                    (knowledge_workspace_id,) if knowledge_workspace_id else ()
+                ),
+                initial_payload={
+                    "actors": candidate.get("actors", []),
+                    "features": candidate.get("features", []),
+                },
+            ),
+            session,
         )
+        result = provision_result_payload(provisioned)
 
-        # Confirm & bind workspace documents/chunks to the new project
-        workspace_public_id = target_choice["payload"].get("knowledge_workspace_id")
-        if workspace_public_id:
-            from backend.services.knowledge.workspace import KnowledgeWorkspaceService
-            await KnowledgeWorkspaceService.bind_workspace_to_project(
-                session=session,
-                workspace_public_id=workspace_public_id,
-                project_id=project.id,
-                owner_user_id=owner_user_id,
-            )
-
-        # Update group state
         payload["status"] = "resolved"
         for c in payload.get("choices", []):
             if c["id"] == choice_id:
@@ -545,35 +585,36 @@ class ProjectCreationChoiceGroupService:
             else:
                 c["status"] = "rejected"
         payload["updated_at"] = time.time()
-        payload["resolved_project_id"] = project.public_id
-
-        # Save updated group
-        await GenerativeDraftStore.save_draft(
-            project_id=None,
-            draft_id=group_id,
-            draft_type=ONBOARDING_DRAFT_TYPE,
-            payload=payload,
-            owner_user_id=owner_user_id,
-            session=session,
+        payload["resolved_project_id"] = provisioned.project_public_id
+        await save_draft_payload(session, group_id, owner_user_id, payload)
+        register_finalize_hook(
+            session,
+            creation_resolution_hook(
+                group_id,
+                owner_user_id,
+                kind=RESOLUTION_ACCEPTED,
+                subject_id=choice_id,
+                result=result,
+            ),
         )
-
-        return {
-            "project_id": project.public_id,
-            "project_name": project.name,
-            "project_description": project.description,
-            "message": "project_created",
-        }
+        return result
 
     async def discard_choice_group(
         self, group_id: str, owner_user_id: int, session: AsyncSession | None = None
     ) -> dict:
-        """Discard an onboarding choice group without creating a project."""
+        """Discard an onboarding choice group without creating a project.
 
-        try:
-            payload = await GenerativeDraftStore.get_draft(group_id, owner_user_id, session)
-        except ValueError:
-            raise ValueError("choice_group_not_found")
+        终态判定与接受、暂缓共用同一事务顺序：先提交的接受或暂缓在这里得到明确冲突，
+        后到的丢弃既不会覆盖已落地的终态，也不会留下额外写入。
+        """
+        # 已接受／已暂缓的候选组不能再被丢弃：终态只由第一次解析决定。
+        from backend.api.modules.project_lifecycle.application.creation_claim import (
+            require_unresolved_draft,
+        )
 
+        await require_unresolved_draft(session, group_id, owner_user_id)
+
+        payload = await GenerativeDraftStore.get_draft(group_id, owner_user_id, session)
         payload["status"] = "discarded"
         for c in payload.get("choices", []):
             c["status"] = "discarded"
@@ -593,106 +634,112 @@ class ProjectCreationChoiceGroupService:
     async def defer_choice_group(
         self,
         group_id: str,
-        owner_user_id: int,
         session: AsyncSession | None = None,
     ) -> dict:
-        payload = await self._load_open_onboarding_choice_group(
-            group_id,
-            owner_user_id=owner_user_id,
-            session=session,
-        )
-        project_result, project_id_internal = await self._create_deferred_project(
-            payload,
-            owner_user_id=owner_user_id,
-            session=session,
-        )
-        group = await self._create_migrated_choice_group(
-            group_id,
-            payload,
-            project_id_internal=project_id_internal,
-            session=session,
-        )
-        created_choices = await self._create_migrated_choices(
-            group,
-            payload.get("choices", []),
-            session=session,
-        )
-        await self._mark_onboarding_choice_group_deferred(
-            group_id,
-            payload,
-            project_id=project_result.project_id,
-            migrated_group_id=group.id,
-            owner_user_id=owner_user_id,
-            session=session,
-        )
+        """暂缓创建前候选：建立同样的项目上下文，把候选迁入编辑分支的候选模型。
 
-        migrated_group = build_choice_group_response(
-            group,
-            created_choices,
-            project_public_id=project_result.project_id,
+        暂缓与接受共用同一份认领；同一个候选组和迁移后的候选行都指向这次建立的
+        编辑工作区，组上已选的知识同样绑定到新项目。
+        """
+        from backend.api.modules.project_lifecycle.application.creation_claim import (
+            RESOLUTION_DEFERRED,
+            claim_creation_draft,
+            creation_resolution_hook,
+            load_draft,
+            save_draft_payload,
         )
-        return {
-            "project_id": project_result.project_id,
-            "project_name": project_result.project_name,
-            "project_description": project_result.project_description,
-            "choice_group": migrated_group,
-            "message": "project_created_with_deferred_choice_group",
-        }
+        from backend.api.modules.project_lifecycle.application.provision_service import (
+            ProjectProvisionService,
+            ProvisionProjectCommand,
+            provision_actor,
+            provision_result_payload,
+        )
+        from backend.application.operations import register_finalize_hook
 
-    @staticmethod
-    async def _load_open_onboarding_choice_group(
-        group_id: str,
-        *,
-        owner_user_id: int,
-        session: AsyncSession | None,
-    ) -> dict:
-        try:
-            payload = await GenerativeDraftStore.get_draft(
-                group_id,
-                owner_user_id,
-                session,
-            )
-        except ValueError:
-            raise ValueError("choice_group_not_found")
-        if payload.get("draft_type") != ONBOARDING_DRAFT_TYPE:
+        owner_user_id = provision_actor(session)
+        draft_type, payload = await load_draft(session, group_id, owner_user_id)
+        if draft_type != ONBOARDING_DRAFT_TYPE:
             raise ValueError("invalid_onboarding_draft_type")
+
+        resolution = await claim_creation_draft(
+            session,
+            group_id,
+            owner_user_id,
+            kind=RESOLUTION_DEFERRED,
+            kind_conflict_code="choice_group_already_accepted",
+        )
+        if resolution is not None:
+            return dict(resolution.result)
+
         if payload.get("status") != "open":
             raise ValueError("choice_group_not_open")
-        return payload
 
-    async def _create_deferred_project(
-        self,
-        payload: dict,
-        *,
-        owner_user_id: int,
-        session: AsyncSession | None,
-    ) -> tuple[dict, int]:
-        project_result = await self._blank_project_service.create_project(
-            CreateBlankProjectCommand(
-                user_requirements=payload.get("user_requirements", ""),
-                owner_user_id=owner_user_id,
+        knowledge_workspace_id = payload.get("knowledge_workspace_id")
+        provisioned = await ProjectProvisionService().provision(
+            ProvisionProjectCommand(
+                name=_deferred_project_name(payload),
+                description="",
+                initial_intent=payload.get("user_requirements", ""),
+                knowledge_refs=(
+                    (knowledge_workspace_id,) if knowledge_workspace_id else ()
+                ),
             ),
             session,
         )
-        from backend.database.model import ProjectModel
+        result = provision_result_payload(provisioned)
 
-        project_id = project_result.project_id
-        statement = select(ProjectModel.id).where(
-            ProjectModel.public_id == project_id
+        group = await self._create_migrated_choice_group(
+            group_id,
+            payload,
+            project_public_id=provisioned.project_public_id,
+            workspace_id=provisioned.editable_workspace_id,
+            session=session,
         )
-        project_id_internal = (await session.execute(statement)).scalar_one()
-        return project_result, project_id_internal
+        await self._create_migrated_choices(
+            group,
+            payload.get("choices", []),
+            workspace_id=provisioned.editable_workspace_id,
+            session=session,
+        )
+
+        payload["status"] = "deferred"
+        payload["updated_at"] = time.time()
+        payload["deferred_project_id"] = provisioned.project_public_id
+        payload["migrated_choice_group_id"] = group.id
+        await save_draft_payload(session, group_id, owner_user_id, payload)
+        register_finalize_hook(
+            session,
+            creation_resolution_hook(
+                group_id,
+                owner_user_id,
+                kind=RESOLUTION_DEFERRED,
+                subject_id=None,
+                result=result,
+            ),
+        )
+        return result
 
     @staticmethod
     async def _create_migrated_choice_group(
         group_id: str,
         payload: dict,
         *,
-        project_id_internal: int,
+        project_public_id: str,
+        workspace_id: int,
         session: AsyncSession | None,
     ) -> ChoiceGroupModel:
+        from backend.database.model import ProjectModel
+
+        project_id_internal = (
+            await session.execute(
+                select(ProjectModel.id).where(
+                    ProjectModel.public_id == project_public_id
+                )
+            )
+        ).scalar_one()
         group = ChoiceGroupModel(
             project_id=project_id_internal,
+            workspace_id=workspace_id,
             status="open",
             selection_mode="single",
             generation_type="project_creation",
@@ -720,12 +767,14 @@ class ProjectCreationChoiceGroupService:
         group: ChoiceGroupModel,
         candidates: list[dict],
         *,
+        workspace_id: int,
         session: AsyncSession | None,
     ) -> list[ChoiceModel]:
         choices = []
         for candidate in candidates:
             choice = ChoiceModel(
                 choice_group_id=group.id,
+                workspace_id=workspace_id,
                 title=candidate.get("title", ""),
                 rationale=candidate.get("rationale", ""),
                 status=candidate.get("status", "candidate"),
@@ -744,29 +793,6 @@ class ProjectCreationChoiceGroupService:
             choices.append(choice)
         await session.flush()
         return choices
-
-    @staticmethod
-    async def _mark_onboarding_choice_group_deferred(
-        group_id: str,
-        payload: dict,
-        *,
-        project_id: str,
-        migrated_group_id: int,
-        owner_user_id: int,
-        session: AsyncSession | None,
-    ) -> None:
-        payload["status"] = "deferred"
-        payload["updated_at"] = time.time()
-        payload["deferred_project_id"] = project_id
-        payload["migrated_choice_group_id"] = migrated_group_id
-        await GenerativeDraftStore.save_draft(
-            project_id=None,
-            draft_id=group_id,
-            draft_type=ONBOARDING_DRAFT_TYPE,
-            payload=payload,
-            owner_user_id=owner_user_id,
-            session=session,
-        )
 
     # ── Helpers ─────────────────────────────────────────────────
 

@@ -89,6 +89,7 @@ def create_initial_workspace(
         is_protected=True,
         is_default=True,
         created_by_user_id=project.owner_user_id,
+        responsible_user_id=project.owner_user_id,
         status="active",
     )
     db.add(branch)

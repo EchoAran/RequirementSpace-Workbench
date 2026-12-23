@@ -114,13 +114,17 @@ describe('StageGuidanceBanner manual diagnosis', () => {
   );
 
   it.each(stages.flatMap((stage) => hiddenStates.map((state) => ({ stage, state }))))(
-    'hides manual diagnosis when the banner has actionable content in $stage / $state',
+    'keeps manual diagnosis available with actionable content in $stage / $state',
     ({ stage, state }) => {
       applyStageState({ stage, state });
+      const diagnosis = vi.spyOn(useWorkspaceStore.getState(), 'runDiagnosis').mockResolvedValue(undefined);
 
       render(<MemoryRouter><StageGuidanceBanner stage={stage} /></MemoryRouter>);
 
-      expect(screen.queryByRole('button', { name: /诊断/ })).toBeNull();
+      const button = screen.getByRole('button', { name: /诊断/ });
+      expect((button as HTMLButtonElement).disabled).toBe(false);
+      fireEvent.click(button);
+      expect(diagnosis).toHaveBeenCalledExactlyOnceWith(stage);
       if (state === 'blocked') {
         expect(screen.queryByRole('button', { name: /进入/ })).toBeNull();
       }

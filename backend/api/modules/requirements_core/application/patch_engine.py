@@ -1,522 +1,257 @@
-from sqlalchemy import delete, func, select
+"""GraphPatch 适配器：把补丁编译成类型化需求操作，交给共同执行链落库。
 
-from backend.application.operations import mark_model_change
-from backend.database.model import (
-    ActorModel,
-    BusinessObjectAttributeModel,
-    BusinessObjectModel,
-    FeatureModel,
-    FeatureRelationModel,
-    FlowModel,
-    ScenarioModel,
-    ScopeModel,
-    feature_actor_table,
-    flow_feature_table,
+补丁只是外部生成结果的一种交换格式；持久化仍由领域写入规则完成，因此不再直接写
+ORM 或关联表，也不自行登记模型修订。
+"""
+
+from typing import Any
+
+from sqlalchemy import select
+
+from backend.api.modules.requirements_core.application.operations import (
+    CREATE,
+    DELETE,
+    LINK,
+    UPDATE,
+    RequirementOperation,
+    RequirementRef,
+    execute_requirement_operations,
 )
+from backend.database.model import ConfirmationStatus, FeatureModel, ScopeModel
 
 
 class GraphPatchEngine:
     async def apply_patch(self, project_id: int, patch: dict, session, workspace_id: int) -> None:
-        """
-        Applies a Graph Patch JSON dynamically to the SQLite database.
-        The operations are executed inside the current transaction block.
-        """
-        temp_to_real_id = {}
-
-        # Helper to resolve an ID (either integer physical ID or temp_id string mapping)
-        def resolve_id(val: str | int, kind: str) -> int:
-            val_str = str(val)
-            if val_str.isdigit():
-                return int(val_str)
-            if val_str in temp_to_real_id:
-                return temp_to_real_id[val_str]
-            prefixed = f"{kind}:{val_str}"
-            if prefixed in temp_to_real_id:
-                return temp_to_real_id[prefixed]
-            if ":" in val_str:
-                parts = val_str.split(":", 1)
-                part_val = parts[1]
-                if part_val in temp_to_real_id:
-                    return temp_to_real_id[part_val]
-                prefixed_part = f"{kind}:{part_val}"
-                if prefixed_part in temp_to_real_id:
-                    return temp_to_real_id[prefixed_part]
-                if part_val.isdigit():
-                    return int(part_val)
-            raise ValueError(f"Cannot resolve reference ID '{val}' for kind '{kind}'")
-
-        # 只登记 Core 写入（删除行、关联表插入）造成的事实变化：ORM 实体的新增/更新
-        # 由共同 flush 检测，同值更新不会产生修改历史，因此不会制造模型修订。
-        core_changed = await self._delete_nodes(
-            project_id,
-            patch.get("deleteNodes", []),
-            session,
-            workspace_id=workspace_id,
+        """把补丁编译成一组类型化操作，在当前事务内一次执行。"""
+        operations = await self.compile_operations(
+            project_id, patch, session, workspace_id=workspace_id
         )
-
-        await self._add_nodes(
-            project_id,
-            patch.get("addNodes", []),
-            temp_to_real_id,
-            resolve_id,
-            session,
-            workspace_id=workspace_id,
-        )
-
-        await self._update_nodes(
-            project_id,
-            patch.get("updateNodes", []),
-            resolve_id,
-            session,
-            workspace_id=workspace_id,
-        )
-
-        core_changed = await self._add_links(
-            patch.get("addLinks", []),
-            resolve_id,
-            session,
-        ) or core_changed
-        if core_changed:
-            mark_model_change(
-                session,
-                workspace_id=workspace_id,
-                project_id=project_id,
-            )
-
-    @staticmethod
-    async def _update_nodes(project_id: int, nodes: list, resolve_id, session, workspace_id: int) -> None:
-        for node in nodes:
-            kind = node.get("kind")
-            node_id_val = node.get("id") or node.get(f"{kind}Id") or node.get(f"{kind}_id")
-            if not node_id_val:
-                continue
-
-            node_id = resolve_id(node_id_val, kind)
-
-            if kind == "actor":
-                res = await session.execute(select(ActorModel).where(ActorModel.id == node_id, ActorModel.project_id == project_id, ActorModel.workspace_id == workspace_id))
-                actor = res.scalar_one_or_none()
-                if actor:
-                    if "name" in node or "actorName" in node:
-                        actor.name = node.get("name") or node.get("actorName")
-                    if "description" in node or "actorDescription" in node:
-                        actor.description = node.get("description") or node.get("actorDescription")
-
-            elif kind == "feature":
-                res = await session.execute(select(FeatureModel).where(FeatureModel.id == node_id, FeatureModel.project_id == project_id, FeatureModel.workspace_id == workspace_id))
-                feature = res.scalar_one_or_none()
-                if feature:
-                    if "name" in node or "featureName" in node:
-                        feature.name = node.get("name") or node.get("featureName")
-                    if "description" in node or "featureDescription" in node:
-                        feature.description = node.get("description") or node.get("featureDescription")
-
-            elif kind == "scenario":
-                res = await session.execute(select(ScenarioModel).where(ScenarioModel.id == node_id, ScenarioModel.project_id == project_id, ScenarioModel.workspace_id == workspace_id))
-                scenario = res.scalar_one_or_none()
-                if scenario:
-                    if "name" in node or "scenarioName" in node:
-                        scenario.name = node.get("name") or node.get("scenarioName")
-                    if "content" in node or "scenarioContent" in node:
-                        scenario.content = node.get("content") or node.get("scenarioContent")
-                    if "featureId" in node or "feature_id" in node:
-                        f_id = node.get("feature_id") or node.get("featureId")
-                        scenario.feature_id = resolve_id(f_id, "feature")
-                    if "actorId" in node or "actor_id" in node:
-                        a_id = node.get("actor_id") or node.get("actorId")
-                        scenario.actor_id = resolve_id(a_id, "actor")
-
-            elif kind == "business_object":
-                res = await session.execute(select(BusinessObjectModel).where(BusinessObjectModel.id == node_id, BusinessObjectModel.project_id == project_id, BusinessObjectModel.workspace_id == workspace_id))
-                bo = res.scalar_one_or_none()
-                if bo:
-                    if "name" in node or "businessObjectName" in node or "boName" in node:
-                        bo.name = node.get("name") or node.get("businessObjectName") or node.get("boName")
-                    if "description" in node or "businessObjectDescription" in node or "boDescription" in node:
-                        bo.description = node.get("description") or node.get("businessObjectDescription") or node.get("boDescription")
-
-            elif kind == "flow":
-                res = await session.execute(select(FlowModel).where(FlowModel.id == node_id, FlowModel.project_id == project_id, FlowModel.workspace_id == workspace_id))
-                flow = res.scalar_one_or_none()
-                if flow:
-                    if "name" in node or "flowName" in node:
-                        flow.name = node.get("name") or node.get("flowName")
-                    if "description" in node or "flowDescription" in node:
-                        flow.description = node.get("description") or node.get("flowDescription")
-
-            elif kind == "scope":
-                res = await session.execute(
-                    select(ScopeModel).join(FeatureModel, ScopeModel.feature_id == FeatureModel.id)
-                    .where(ScopeModel.id == node_id, FeatureModel.project_id == project_id, FeatureModel.workspace_id == workspace_id)
-                )
-                scope = res.scalar_one_or_none()
-                if scope:
-                    if "reason" in node:
-                        scope.reason = node["reason"]
-                    if "status" in node:
-                        scope.status = node["status"]
-                    elif "scopeStatus" in node or "scope_status" in node:
-                        scope.status = node.get("scopeStatus") or node.get("scope_status")
-
-    async def _add_nodes(
-        self,
-        project_id: int,
-        nodes: list,
-        temp_to_real_id: dict,
-        resolve_id,
-        session,
-        workspace_id: int,
-    ) -> None:
-        for node in nodes:
-            kind = node.get("kind")
-            temp_id = node.get("temp_id") or node.get("tempId") or node.get("id")
-            if kind == "actor":
-                await self._add_actor(
-                    project_id, node, temp_id, temp_to_real_id, session, workspace_id=workspace_id
-                )
-            elif kind == "feature":
-                await self._add_feature(
-                    project_id,
-                    node,
-                    temp_id,
-                    temp_to_real_id,
-                    resolve_id,
-                    session,
-                    workspace_id=workspace_id,
-                )
-            elif kind == "scenario":
-                await self._add_scenario(
-                    project_id,
-                    node,
-                    temp_id,
-                    temp_to_real_id,
-                    resolve_id,
-                    session,
-                    workspace_id=workspace_id,
-                )
-            elif kind == "business_object":
-                await self._add_business_object(
-                    project_id, node, temp_id, temp_to_real_id, session, workspace_id=workspace_id
-                )
-            elif kind == "flow":
-                await self._add_flow(
-                    project_id, node, temp_id, temp_to_real_id, session, workspace_id=workspace_id
-                )
-            elif kind == "business_object_attribute":
-                await self._add_business_object_attribute(
-                    node,
-                    resolve_id,
-                    session,
-                )
-
-    @staticmethod
-    async def _add_actor(
-        project_id: int,
-        node: dict,
-        temp_id,
-        temp_to_real_id: dict,
-        session,
-        workspace_id: int,
-    ) -> None:
-        actor = ActorModel(
-            project_id=project_id,
-            workspace_id=workspace_id,
-            name=node.get("name") or node.get("actorName") or "",
-            description=node.get("description") or node.get("actorDescription") or "",
-            confirmation_status="ai_assumption",
-        )
-        session.add(actor)
-        await session.flush()
-        if temp_id:
-            temp_to_real_id[temp_id] = actor.id
-
-    @staticmethod
-    async def _add_feature(
-        project_id: int,
-        node: dict,
-        temp_id,
-        temp_to_real_id: dict,
-        resolve_id,
-        session,
-        workspace_id: int,
-    ) -> None:
-        feature = FeatureModel(
-            project_id=project_id,
-            workspace_id=workspace_id,
-            name=node.get("name") or node.get("featureName") or "",
-            description=node.get("description") or node.get("featureDescription") or "",
-            confirmation_status="ai_assumption",
-        )
-        session.add(feature)
-        await session.flush()
-        if temp_id:
-            temp_to_real_id[temp_id] = feature.id
-
-        parent_id_val = node.get("parent_id") or node.get("parentId")
-        if parent_id_val is None:
+        if not operations:
             return
-        parent_id = resolve_id(parent_id_val, "feature")
-        position_result = await session.execute(
-            select(func.max(FeatureRelationModel.position)).where(
-                FeatureRelationModel.parent_feature_id == parent_id
-            )
-        )
-        max_position = position_result.scalar()
-        relation = FeatureRelationModel(
-            parent_feature_id=parent_id,
-            child_feature_id=feature.id,
-            position=0 if max_position is None else max_position + 1,
-        )
-        session.add(relation)
-        await session.flush()
-
-    @staticmethod
-    async def _add_scenario(
-        project_id: int,
-        node: dict,
-        temp_id,
-        temp_to_real_id: dict,
-        resolve_id,
-        session,
-        workspace_id: int,
-    ) -> None:
-        feature_id_val = node.get("feature_id") or node.get("featureId")
-        actor_id_val = node.get("actor_id") or node.get("actorId")
-        if feature_id_val is None or actor_id_val is None:
-            raise ValueError(
-                "Scenario node insertion requires feature_id and actor_id"
-            )
-        scenario = ScenarioModel(
+        await execute_requirement_operations(
+            session,
             project_id=project_id,
             workspace_id=workspace_id,
-            feature_id=resolve_id(feature_id_val, "feature"),
-            actor_id=resolve_id(actor_id_val, "actor"),
-            name=node.get("name") or node.get("scenarioName") or "",
-            content=node.get("content") or node.get("scenarioContent") or "",
-            confirmation_status="ai_assumption",
-        )
-        session.add(scenario)
-        await session.flush()
-        if temp_id:
-            temp_to_real_id[temp_id] = scenario.id
-
-    @staticmethod
-    async def _add_business_object(
-        project_id: int,
-        node: dict,
-        temp_id,
-        temp_to_real_id: dict,
-        session,
-        workspace_id: int,
-    ) -> None:
-        business_object = BusinessObjectModel(
-            project_id=project_id,
-            workspace_id=workspace_id,
-            name=(
-                node.get("name")
-                or node.get("businessObjectName")
-                or node.get("boName")
-                or ""
-            ),
-            description=(
-                node.get("description")
-                or node.get("businessObjectDescription")
-                or node.get("boDescription")
-                or ""
-            ),
-            confirmation_status="ai_assumption",
-        )
-        session.add(business_object)
-        await session.flush()
-        if temp_id:
-            temp_to_real_id[temp_id] = business_object.id
-
-    @staticmethod
-    async def _add_flow(
-        project_id: int,
-        node: dict,
-        temp_id,
-        temp_to_real_id: dict,
-        session,
-        workspace_id: int,
-    ) -> None:
-        flow = FlowModel(
-            project_id=project_id,
-            workspace_id=workspace_id,
-            name=node.get("name") or node.get("flowName") or "",
-            description=node.get("description") or node.get("flowDescription") or "",
-            confirmation_status="ai_assumption",
-        )
-        session.add(flow)
-        await session.flush()
-        if temp_id:
-            temp_to_real_id[temp_id] = flow.id
-
-    @staticmethod
-    async def _add_business_object_attribute(
-        node: dict,
-        resolve_id,
-        session,
-    ) -> None:
-        business_object_id = resolve_id(
-            node.get("business_object_id") or node.get("businessObjectId"),
-            "business_object",
-        )
-        name = node.get("name", "")
-        if not name:
-            raise ValueError("business_object_attribute requires name")
-        session.add(
-            BusinessObjectAttributeModel(
-                business_object_id=business_object_id,
-                name=name,
-                description=node.get("description", ""),
-                data_type=node.get("data_type") or node.get("type") or "string",
-                example=node.get("example", ""),
-            )
+            operations=operations,
+            confirmation_status=ConfirmationStatus.AI_ASSUMPTION.value,
         )
 
-    async def _delete_nodes(self, project_id: int, nodes: list, session, workspace_id: int) -> bool:
-        changed = False
-        for node in nodes:
+    async def compile_operations(
+        self, project_id: int, patch: dict, session, *, workspace_id: int
+    ) -> list[RequirementOperation]:
+        """按删除、新增、更新、关联的顺序编译补丁；临时引用原样变成组内 client_ref。"""
+        operations: list[RequirementOperation] = []
+
+        for node in patch.get("deleteNodes", []) or []:
             kind = node.get("kind")
-            node_id_val = (
-                node.get("id")
-                or node.get(f"{kind}Id")
-                or node.get(f"{kind}_id")
-            )
-            if not node_id_val:
+            node_id = node.get("id") or node.get(f"{kind}Id") or node.get(f"{kind}_id")
+            if not kind or node_id is None:
                 continue
-
-            node_id = int(node_id_val)
-            if kind == "actor":
-                result = await session.execute(
-                    delete(ActorModel).where(
-                        ActorModel.id == node_id,
-                        ActorModel.project_id == project_id,
-                        ActorModel.workspace_id == workspace_id,
-                    )
+            operations.append(
+                RequirementOperation(
+                    op=DELETE,
+                    kind=kind,
+                    ref=_patch_ref(kind, node_id),
                 )
-                changed = changed or bool(result.rowcount)
-            elif kind == "feature":
-                feature = await session.scalar(select(FeatureModel).where(
-                    FeatureModel.id == node_id,
+            )
+
+        for node in patch.get("addNodes", []) or []:
+            operation = await self._compile_add(project_id, node, session, workspace_id)
+            if operation is not None:
+                operations.append(operation)
+
+        for node in patch.get("updateNodes", []) or []:
+            operation = await self._compile_update(project_id, node, session, workspace_id)
+            if operation is not None:
+                operations.append(operation)
+
+        for link in patch.get("addLinks", []) or []:
+            operation = _compile_link(link)
+            if operation is not None:
+                operations.append(operation)
+
+        return operations
+
+    async def _compile_add(
+        self, project_id: int, node: dict, session, workspace_id: int
+    ) -> RequirementOperation | None:
+        kind = node.get("kind")
+        temp_id = node.get("temp_id") or node.get("tempId") or node.get("id")
+        client_ref = _patch_temp_ref(temp_id)
+        if kind == "actor":
+            return RequirementOperation(
+                op=CREATE,
+                kind="actor",
+                client_ref=client_ref,
+                fields=_pick(node, ("name", "actorName"), ("description", "actorDescription")),
+            )
+        if kind == "feature":
+            fields = _pick(node, ("name", "featureName"), ("description", "featureDescription"))
+            parent_id = node.get("parent_id") or node.get("parentId")
+            if parent_id is not None:
+                fields["parent"] = _patch_ref("feature", parent_id)
+            return RequirementOperation(
+                op=CREATE, kind="feature", client_ref=client_ref, fields=fields
+            )
+        if kind == "scenario":
+            feature_id = node.get("feature_id") or node.get("featureId")
+            actor_id = node.get("actor_id") or node.get("actorId")
+            if feature_id is None or actor_id is None:
+                raise ValueError("Scenario node insertion requires feature_id and actor_id")
+            fields = _pick(node, ("name", "scenarioName"), ("content", "scenarioContent"))
+            fields["feature"] = _patch_ref("feature", feature_id)
+            fields["actor"] = _patch_ref("actor", actor_id)
+            return RequirementOperation(
+                op=CREATE, kind="scenario", client_ref=client_ref, fields=fields
+            )
+        if kind == "business_object":
+            return RequirementOperation(
+                op=CREATE,
+                kind="business_object",
+                client_ref=client_ref,
+                fields=_pick(
+                    node,
+                    ("name", "businessObjectName", "boName"),
+                    ("description", "businessObjectDescription", "boDescription"),
+                ),
+            )
+        if kind == "flow":
+            return RequirementOperation(
+                op=CREATE,
+                kind="flow",
+                client_ref=client_ref,
+                fields=_pick(node, ("name", "flowName"), ("description", "flowDescription")),
+            )
+        if kind == "business_object_attribute":
+            business_object_id = node.get("business_object_id") or node.get("businessObjectId")
+            name = node.get("name", "")
+            if not name:
+                raise ValueError("business_object_attribute requires name")
+            fields: dict[str, Any] = {
+                "name": name,
+                "description": node.get("description", ""),
+                "data_type": node.get("data_type") or node.get("type") or "string",
+                "example": node.get("example", ""),
+            }
+            if business_object_id is not None:
+                fields["business_object"] = _patch_ref("business_object", business_object_id)
+            return RequirementOperation(
+                op=CREATE,
+                kind="business_object_attribute",
+                client_ref=client_ref,
+                fields=fields,
+            )
+        return None
+
+    async def _compile_update(
+        self, project_id: int, node: dict, session, workspace_id: int
+    ) -> RequirementOperation | None:
+        kind = node.get("kind")
+        node_id = node.get("id") or node.get(f"{kind}Id") or node.get(f"{kind}_id")
+        if not kind or node_id is None:
+            return None
+        if kind == "scope":
+            scope = await session.scalar(
+                select(ScopeModel)
+                .join(FeatureModel, ScopeModel.feature_id == FeatureModel.id)
+                .where(
+                    ScopeModel.id == int(node_id),
                     FeatureModel.project_id == project_id,
                     FeatureModel.workspace_id == workspace_id,
-                ))
-                if feature is not None:
-                    await self._delete_feature_recursive(feature.id, session)
-                    changed = True
-            elif kind == "scenario":
-                result = await session.execute(
-                    delete(ScenarioModel).where(
-                        ScenarioModel.id == node_id,
-                        ScenarioModel.project_id == project_id,
-                        ScenarioModel.workspace_id == workspace_id,
-                    )
                 )
-                changed = changed or bool(result.rowcount)
-            elif kind == "business_object":
-                result = await session.execute(
-                    delete(BusinessObjectModel).where(
-                        BusinessObjectModel.id == node_id,
-                        BusinessObjectModel.project_id == project_id,
-                        BusinessObjectModel.workspace_id == workspace_id,
-                    )
-                )
-                changed = changed or bool(result.rowcount)
-            elif kind == "flow":
-                result = await session.execute(
-                    delete(FlowModel).where(
-                        FlowModel.id == node_id,
-                        FlowModel.project_id == project_id,
-                        FlowModel.workspace_id == workspace_id,
-                    )
-                )
-                changed = changed or bool(result.rowcount)
-        return changed
+            )
+            if scope is None:
+                return None
+            fields = _pick(node, ("status", "scopeStatus", "scope_status"), ("reason",))
+            fields.setdefault("status", scope.status)
+            return RequirementOperation(
+                op=UPDATE,
+                kind="scope",
+                ref=RequirementRef(kind="feature", row_id=int(scope.feature_id)),
+                fields=fields,
+            )
+        if kind == "scenario":
+            fields = _pick(node, ("name", "scenarioName"), ("content", "scenarioContent"))
+            feature_id = node.get("feature_id") or node.get("featureId")
+            actor_id = node.get("actor_id") or node.get("actorId")
+            if feature_id is not None:
+                fields["feature"] = _patch_ref("feature", feature_id)
+            if actor_id is not None:
+                fields["actor"] = _patch_ref("actor", actor_id)
+            return RequirementOperation(
+                op=UPDATE, kind="scenario", ref=_patch_ref("scenario", node_id), fields=fields
+            )
+        if kind in {"actor", "feature", "business_object", "flow"}:
+            aliases = {
+                "actor": (("name", "actorName"), ("description", "actorDescription")),
+                "feature": (("name", "featureName"), ("description", "featureDescription")),
+                "business_object": (
+                    ("name", "businessObjectName", "boName"),
+                    ("description", "businessObjectDescription", "boDescription"),
+                ),
+                "flow": (("name", "flowName"), ("description", "flowDescription")),
+            }[kind]
+            return RequirementOperation(
+                op=UPDATE,
+                kind=kind,
+                ref=_patch_ref(kind, node_id),
+                fields=_pick(node, *aliases),
+            )
+        return None
 
-    @staticmethod
-    async def _add_links(links: list, resolve_id, session) -> bool:
-        changed = False
-        for link in links:
-            source_id = (
-                link.get("sourceId")
-                or link.get("source_id")
-                or link.get("source")
-            )
-            target_id = (
-                link.get("targetId")
-                or link.get("target_id")
-                or link.get("target")
-            )
-            link_type = (
-                link.get("type")
-                or link.get("relationType")
-                or link.get("relation_type")
-            )
-            if not source_id or not target_id:
-                continue
 
-            if link_type in ("feature_actor_relation", "feature_actor"):
-                if "actor" in str(source_id) or "feature" in str(target_id):
-                    feature_id = resolve_id(target_id, "feature")
-                    actor_id = resolve_id(source_id, "actor")
-                else:
-                    feature_id = resolve_id(source_id, "feature")
-                    actor_id = resolve_id(target_id, "actor")
-                check = await session.execute(
-                    select(feature_actor_table).where(
-                        feature_actor_table.c.feature_id == feature_id,
-                        feature_actor_table.c.actor_id == actor_id
-                    )
-                )
-                if not check.first():
-                    await session.execute(
-                        feature_actor_table.insert().values(
-                            feature_id=feature_id,
-                            actor_id=actor_id,
-                        )
-                    )
-                    changed = True
-            elif link_type in ("flow_feature_relation", "flow_feature"):
-                if "feature" in str(source_id) or "flow" in str(target_id):
-                    flow_id = resolve_id(target_id, "flow")
-                    feature_id = resolve_id(source_id, "feature")
-                else:
-                    flow_id = resolve_id(source_id, "flow")
-                    feature_id = resolve_id(target_id, "feature")
-                check = await session.execute(
-                    select(flow_feature_table).where(
-                        flow_feature_table.c.flow_id == flow_id,
-                        flow_feature_table.c.feature_id == feature_id
-                    )
-                )
-                if not check.first():
-                    await session.execute(
-                        flow_feature_table.insert().values(
-                            flow_id=flow_id,
-                            feature_id=feature_id,
-                        )
-                    )
-                    changed = True
-        return changed
+def _pick(node: dict, *aliases: tuple[str, ...]) -> dict[str, Any]:
+    """从补丁节点取字段：只有真正出现的键才进入操作，避免把缺省值写成修改。"""
+    fields: dict[str, Any] = {}
+    for alias in aliases:
+        for key in alias:
+            if key in node:
+                fields[alias[0]] = node[key]
+                break
+    return fields
 
-    async def _delete_feature_recursive(self, feature_id: int, session) -> None:
-        """Helper to recursively delete feature and all its subfeatures."""
-        child_relation_result = await session.execute(
-            select(FeatureRelationModel.child_feature_id).where(
-                FeatureRelationModel.parent_feature_id == feature_id
-            )
+
+def _patch_temp_ref(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value)
+    if ":" in text:
+        text = text.split(":", 1)[1]
+    return text
+
+
+def _patch_ref(kind: str, value: Any) -> RequirementRef:
+    """补丁里的既有对象用物理主键，组内临时引用用 client_ref。"""
+    text = str(value)
+    if ":" in text:
+        head, _, tail = text.partition(":")
+        if head in {"actor", "feature", "scenario", "flow", "business_object", "flow_step"}:
+            return _patch_ref(head, tail)
+    if text.isdigit():
+        return RequirementRef(kind=kind, row_id=int(text))
+    return RequirementRef(kind=kind, client_ref=text)
+
+
+def _compile_link(link: dict) -> RequirementOperation | None:
+    source = link.get("sourceId") or link.get("source_id") or link.get("source")
+    target = link.get("targetId") or link.get("target_id") or link.get("target")
+    link_type = link.get("type") or link.get("relationType") or link.get("relation_type")
+    if not source or not target:
+        return None
+    if link_type in ("feature_actor_relation", "feature_actor"):
+        if "actor" in str(source) or "feature" in str(target):
+            feature_ref, actor_ref = _patch_ref("feature", target), _patch_ref("actor", source)
+        else:
+            feature_ref, actor_ref = _patch_ref("feature", source), _patch_ref("actor", target)
+        return RequirementOperation(
+            op=LINK, kind="feature_actor", ref=feature_ref, target=actor_ref
         )
-        child_ids = child_relation_result.scalars().all()
-
-        for child_id in child_ids:
-            await self._delete_feature_recursive(child_id, session)
-
-        feature_result = await session.execute(
-            select(FeatureModel).where(FeatureModel.id == feature_id)
+    if link_type in ("flow_feature_relation", "flow_feature"):
+        if "feature" in str(source) or "flow" in str(target):
+            flow_ref, feature_ref = _patch_ref("flow", target), _patch_ref("feature", source)
+        else:
+            flow_ref, feature_ref = _patch_ref("flow", source), _patch_ref("feature", target)
+        return RequirementOperation(
+            op=LINK, kind="flow_feature", ref=flow_ref, target=feature_ref
         )
-        feature = feature_result.scalar_one_or_none()
-        if feature is not None:
-            await session.delete(feature)
-        await session.flush()
+    return None

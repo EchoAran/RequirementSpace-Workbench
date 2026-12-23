@@ -7,6 +7,7 @@ from collections.abc import AsyncGenerator
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.orm import Session
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -480,27 +481,49 @@ async def drop_db() -> None:
         await conn.run_sync(Base.metadata.drop_all)
 
 
-async def get_session() -> AsyncGenerator[AsyncSession, None]:
-    """请求会话：写入事务由提交边界负责，会话生命周期由依赖自己收尾。
+async def close_session_safely(session: AsyncSession) -> None:
+    """在请求取消时仍完成连接归还。
 
-    业务写请求在响应发出前由提交边界（``ProtocolAsyncSession.commit``）提交或回滚，
-    因此依赖退出阶段不能抢先提交，否则错误只能发生在响应已发出之后；读取请求没有
-    操作上下文，仍在此提交。会话始终由本依赖关闭，提交边界不接管关闭。
+    AnyIO 的取消会立即打断 ``await session.close()``，导致连接在池的终止阶段
+    再次被取消并留下未归还告警。清理阶段使用 shield，保证 rollback/reset 完成。
     """
-    session = AsyncSessionLocal()
+    import anyio
+
+    with anyio.CancelScope(shield=True):
+        await session.close()
+
+
+async def _request_session(factory) -> AsyncGenerator[AsyncSession, None]:
+    session = factory()
     keep_open = False
     try:
         yield session
         keep_open = session.info.get("operation") is not None
         if not keep_open and session.in_transaction():
             await session.commit()
-    except Exception:
-        keep_open = False
-        await session.rollback()
+    except BaseException:
+        # 写请求的会话由 OperationCommitMiddleware 在回滚/提交后关闭；读请求直接
+        # close（close 自身回滚），避免 rollback 与 close 并发造成
+        # IllegalStateChangeError。取消同样走这里。
+        keep_open = session.info.get("operation") is not None
+        if not keep_open:
+            await close_session_safely(session)
+            keep_open = True
         raise
     finally:
         if not keep_open:
-            await session.close()
+            await close_session_safely(session)
+
+
+async def get_session() -> AsyncGenerator[AsyncSession, None]:
+    """请求会话：读请求由依赖提交/关闭；写请求由提交边界收尾。
+
+    业务写请求在响应发出前由 ``OperationCommitMiddleware`` 提交或回滚并关闭会话，
+    依赖不抢先 rollback/close；读请求没有操作上下文，在本依赖内提交并关闭。取消或
+    失败时同样不在 rollback 进行中调用 close。
+    """
+    async for session in _request_session(AsyncSessionLocal):
+        yield session
 
 
 if __name__ == "__main__":

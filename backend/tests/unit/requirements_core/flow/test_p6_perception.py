@@ -201,6 +201,9 @@ async def test_job_failure_fail_closed(db_session):
     project = ProjectModel(owner_user_id=1, name="Fail Test", user_requirements="Reqs")
     db_session.add(project)
     await db_session.flush()
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    db_session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+    await db_session.flush()
 
     job = PerceptionJobModel(
         project_id=project.id,

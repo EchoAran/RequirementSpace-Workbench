@@ -53,6 +53,9 @@ async def seeded_project(db_session):
     )
     db_session.add(project)
     await db_session.flush()
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    db_session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+    await db_session.flush()
     # New-world invariant: shadow snapshot reads resolve a branch workspace.
     _, workspace = await db_session.run_sync(lambda s: create_initial_workspace(s, project))
     return project.id, project.public_id, workspace.id

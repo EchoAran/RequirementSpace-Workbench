@@ -71,6 +71,7 @@ class ActorService:
             name=actor.name,
             description=actor.description,
             confirmation_status=actor.confirmation_status,
+            updated_at=actor.updated_at,
         )
 
     async def update_actor(
@@ -138,6 +139,7 @@ class ActorService:
             name=actor.name,
             description=actor.description,
             confirmation_status=actor.confirmation_status,
+            updated_at=actor.updated_at,
         )
 
     async def delete_actor(

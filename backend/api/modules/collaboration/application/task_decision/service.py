@@ -16,6 +16,7 @@ async def decide_task(
     audit_service,
     snapshot_service,
     now,
+    current_role: str | None = None,
 ):
     task, is_assignee = await _load_decidable_task(
         session,
@@ -23,6 +24,7 @@ async def decide_task(
         task_id,
         user_id,
         is_admin_or_owner,
+        current_role=current_role,
     )
     common_arguments = (
         session,
@@ -39,6 +41,7 @@ async def decide_task(
             *common_arguments,
             snapshot_service,
             now,
+            user_id,
         )
     if task.target_type == "flow_refinement_choice":
         return await decide_flow_refinement_choice_task(
@@ -55,4 +58,5 @@ async def decide_task(
         *common_arguments,
         snapshot_service,
         now,
+        user_id,
     )

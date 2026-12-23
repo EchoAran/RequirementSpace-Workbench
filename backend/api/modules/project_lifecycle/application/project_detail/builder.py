@@ -278,6 +278,7 @@ def build_project_detail_response(
         flows=[_build_flow(flow, transition_rule_ids) for flow in project.flows],
         domain_rules=domain_rules,
         kano_status=workspace.kano_status,
+        kano_generation_status=getattr(workspace, "kano_generation_status", None),
         unlocked_stages=unlocked_stages,
         unresolved_gates=unresolved_gates,
         status_code=status_code,

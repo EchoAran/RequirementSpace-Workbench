@@ -60,11 +60,14 @@ async def flow_test_project(session_factory):
         )
         session.add(project)
         await session.flush()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
 
         branch = RequirementBranchModel(
             project_id=project.id,
             name="main",
-            created_by_user_id=1,
+            created_by_user_id=1, responsible_user_id=1,
         )
         session.add(branch)
         await session.flush()
@@ -242,6 +245,11 @@ async def test_replace_flow_set_preserves_confirmed_business_objects(
         # Build candidate payload with new flow and new business object
         from backend.api.modules.requirements_core.flow.application.choice_adapter import _get_current_workspace_state_hash
         current_hash = await _get_current_workspace_state_hash(session, project_id, workspace_id)
+        actor_id = int(
+            await session.scalar(
+                select(ActorModel.id).where(ActorModel.workspace_id == workspace_id)
+            )
+        )
         payload = {
             "project_id": project_id,
             "workspace_id": workspace_id,
@@ -259,7 +267,7 @@ async def test_replace_flow_set_preserves_confirmed_business_objects(
                             "step_description": "Initiate payment",
                             "rule_refs": [rule_uuid, rule_uuid],
                             "step_type": "actorAction",
-                            "actor_ids": [],
+                            "actor_ids": [actor_id],
                             "input_business_object_numbers": ["BO-001"],
                             "output_business_object_numbers": [],
                         },

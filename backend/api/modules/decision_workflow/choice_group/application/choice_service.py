@@ -23,6 +23,11 @@ from backend.api.modules.decision_workflow.choice_group.schemas import (
 )
 from backend.application.errors import ApplicationError
 from backend.application.graph_patch import get_graph_patch_applier
+from backend.application.requirement_candidates import (
+    OPERATIONS_APPLY_MODE,
+    accept_operations_candidate,
+)
+from backend.application.operations import record_operation_result
 from backend.core.issue_resolution.ai.base_ai_solver import RepairProposal
 from backend.core.logging import get_logger, log_event
 from backend.core.logging.events import CHOICE_GROUP_RESOLVED, FLOW_REFINEMENT_REJECTED
@@ -225,8 +230,40 @@ class ChoiceService:
         res = await session.execute(query)
         groups = res.scalars().all()
 
-        return [
-            ChoiceGroupResponse(
+        return [self._to_response(group) for group in groups]
+
+    async def get_choice_group(
+        self,
+        project_id: int,
+        group_id: int,
+        session,
+        workspace_id: int,
+    ) -> ChoiceGroupResponse:
+        """读取单个候选组：Web 与应用看到同一份候选内容。"""
+        res = await session.execute(
+            select(ChoiceGroupModel)
+            .where(
+                ChoiceGroupModel.id == group_id,
+                ChoiceGroupModel.project_id == project_id,
+                ChoiceGroupModel.workspace_id == workspace_id,
+            )
+            .options(
+                selectinload(ChoiceGroupModel.choices),
+                selectinload(ChoiceGroupModel.project),
+            )
+        )
+        group = res.scalar_one_or_none()
+        if group is None:
+            raise ApplicationError(
+                "choice_group_not_found",
+                404,
+                detail={"code": "choice_group_not_found"},
+            )
+        return self._to_response(group)
+
+    @staticmethod
+    def _to_response(group: ChoiceGroupModel) -> ChoiceGroupResponse:
+        return ChoiceGroupResponse(
                 id=group.id,
                 project_id=group.project.public_id,
                 slot_id=group.slot_id,
@@ -267,11 +304,9 @@ class ChoiceService:
                     )
                     for c in group.choices
                 ],
-                created_at=group.created_at,
-                updated_at=group.updated_at,
-            )
-            for group in groups
-        ]
+            created_at=group.created_at,
+            updated_at=group.updated_at,
+        )
 
     async def accept_choice(
         self,
@@ -299,6 +334,16 @@ class ChoiceService:
                     choice_id=command.choice_id,
                     session=session,
                     workspace_id=command.workspace_id,
+                )
+            elif choice.apply_mode == OPERATIONS_APPLY_MODE:
+                result = ChoiceActionResult(
+                    **await accept_operations_candidate(
+                        session,
+                        project_id=command.project_id,
+                        workspace_id=command.workspace_id,
+                        choice_id=command.choice_id,
+                        accepted_by_user_id=command.accepted_by_user_id,
+                    )
                 )
             elif choice.apply_mode == "draft_payload":
                 result = await self._accept_draft_payload_choice(
@@ -332,6 +377,8 @@ class ChoiceService:
             choice_group_id=group.id,
             status="resolved",
         )
+        # 非 HTTP 入口也要写入对外结果：另一入口同键重放得到同一份公开正文。
+        record_operation_result(session, result)
         return result
 
     async def resolve_choice_target(
@@ -340,12 +387,18 @@ class ChoiceService:
         choice_id: int,
         session,
         workspace_id: int,
-    ) -> None:
-        """确认候选存在且属于项目/工作区；供需要外部配置前的入口校验复用。"""
+    ):
+        """确认候选存在且属于项目/工作区；供需要外部配置前的入口校验复用。
+
+        返回候选行本身：入口据此判断本次采纳是否需要打开工作台模型上下文。
+        """
         try:
-            await self._load_scoped_choice(project_id, choice_id, session, workspace_id)
+            choice, _group = await self._load_scoped_choice(
+                project_id, choice_id, session, workspace_id
+            )
         except ValueError as error:
             raise _choice_error(error, status_map={"choice_not_found": 404}) from error
+        return choice
 
     @staticmethod
     async def _load_scoped_choice(project_id, choice_id, session, workspace_id: int):
@@ -443,6 +496,11 @@ class ChoiceService:
                 workspace_id=workspace_id,
                 expected_workspace_version=expected_workspace_version,
             )
+        except ApplicationError:
+            # 修订/权限前置由共享协议给出，必须保持 428/409 原样，不能降级为应用失败。
+            raise
+        except ValueError:
+            raise
         except Exception as exc:
             raise ValueError(f"choice_apply_failed: {exc}") from exc
 

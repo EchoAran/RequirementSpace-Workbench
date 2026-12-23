@@ -816,7 +816,7 @@ class AIAddDraftHandler:
             raise ValueError("target_not_found")
 
         if base_type == "actor":
-            return {"id": obj.id, "name": obj.name, "description": obj.description}
+            return {"id": obj.id, "logical_uuid": obj.logical_uuid, "name": obj.name, "description": obj.description}
 
         elif base_type == "feature":
             from backend.database.model import feature_actor_table
@@ -827,7 +827,7 @@ class AIAddDraftHandler:
             )
             actor_ids = [row[0] for row in actor_result.all()]
             return {
-                "id": obj.id, "name": obj.name, "description": obj.description,
+                "id": obj.id, "logical_uuid": obj.logical_uuid, "name": obj.name, "description": obj.description,
                 "actor_ids": actor_ids,
             }
 
@@ -840,15 +840,15 @@ class AIAddDraftHandler:
             )
             feature_ids = [row[0] for row in feat_result.all()]
             return {
-                "id": obj.id, "name": obj.name, "description": obj.description,
+                "id": obj.id, "logical_uuid": obj.logical_uuid, "name": obj.name, "description": obj.description,
                 "feature_ids": feature_ids,
             }
 
         elif base_type == "business_object":
-            return {"id": obj.id, "name": obj.name, "description": obj.description}
+            return {"id": obj.id, "logical_uuid": obj.logical_uuid, "name": obj.name, "description": obj.description}
 
         elif base_type == "rule":
-            return {"id": obj.id, "title": obj.title, "statement": obj.statement}
+            return {"id": obj.id, "logical_uuid": obj.logical_uuid, "title": obj.title, "statement": obj.statement}
 
         raise ValueError(f"unsupported_target_type: {base_type}")
 
@@ -869,9 +869,7 @@ class AIAddDraftHandler:
                 raise ValueError(f"edit_diff_validation_failed: {field} missing old/new")
 
     async def _confirm_edit_draft(self, draft: dict, db_session, workspace_id: int) -> int | None:
-        """Confirm an edit draft: re-validate, apply diff via update CRUD."""
-        from backend.core.rules import EDITABLE_FIELDS
-
+        """Confirm an edit draft: re-validate, apply diff via the shared executor."""
         target_type = draft.get("target_type", "")
         base_type = target_type.replace("edit_", "", 1)
         diff = draft.get("diff", {})
@@ -898,32 +896,111 @@ class AIAddDraftHandler:
 
         created_id = original.get("id")
 
+        from backend.api.modules.requirements_core.public import (
+            apply_requirement_operations,
+        )
+
+        kind = "domain_rule" if base_type == "rule" else base_type
+        fields: dict = {}
         if base_type == "actor":
-            from backend.api.modules.requirements_core.public import ActorService
-            req = ActorUpdateRequest(**{k: v for k, v in update_payload.items() if k in EDITABLE_FIELDS["actor"]})
-            await ActorService().update_actor(project_id, created_id, req, db_session, workspace_id=workspace_id)
-
+            for key in ("name", "description"):
+                if key in update_payload:
+                    fields[key] = update_payload[key]
         elif base_type == "feature":
-            from backend.api.modules.requirements_core.public import FeatureService
-            req = FeatureUpdateRequest(**{k: v for k, v in update_payload.items() if k in EDITABLE_FIELDS["feature"]})
-            await FeatureService().update_feature(project_id, created_id, req, db_session, workspace_id=workspace_id)
-
+            for key in ("name", "description"):
+                if key in update_payload:
+                    fields[key] = update_payload[key]
+            if "actor_ids" in update_payload:
+                actor_uuids = await self._reference_uuids(
+                    db_session,
+                    "actor",
+                    update_payload["actor_ids"],
+                    project_id,
+                    workspace_id,
+                )
+                fields["actors"] = [
+                    {"kind": "actor", "logical_uuid": actor_uuids[actor_id]}
+                    for actor_id in update_payload["actor_ids"]
+                ]
         elif base_type == "flow":
-            from backend.api.modules.requirements_core.public import FlowService
-            req = FlowUpdateRequest(**{k: v for k, v in update_payload.items() if k in EDITABLE_FIELDS["flow"]})
-            await FlowService().update_flow(project_id, created_id, req, db_session, workspace_id=workspace_id)
-
+            for key in ("name", "description"):
+                if key in update_payload:
+                    fields[key] = update_payload[key]
+            if "feature_ids" in update_payload:
+                feature_uuids = await self._reference_uuids(
+                    db_session,
+                    "feature",
+                    update_payload["feature_ids"],
+                    project_id,
+                    workspace_id,
+                )
+                fields["features"] = [
+                    {"kind": "feature", "logical_uuid": feature_uuids[feature_id]}
+                    for feature_id in update_payload["feature_ids"]
+                ]
         elif base_type == "business_object":
-            from backend.api.modules.requirements_core.public import BusinessObjectService
-            req = BOUpdateRequest(**{k: v for k, v in update_payload.items() if k in EDITABLE_FIELDS["business_object"]})
-            await BusinessObjectService().update_bo(project_id, created_id, req, db_session, workspace_id=workspace_id)
-
+            for key in ("name", "description"):
+                if key in update_payload:
+                    fields[key] = update_payload[key]
         elif base_type == "rule":
-            from backend.api.modules.requirements_core.public import DomainRuleService, DomainRuleUpdateRequest
-            req = DomainRuleUpdateRequest(**{k: v for k, v in update_payload.items() if k in EDITABLE_FIELDS["rule"]})
-            await DomainRuleService().update_rule(db_session, project_id, created_id, req, workspace_id=workspace_id)
+            for key in ("title", "statement"):
+                if key in update_payload:
+                    fields[key] = update_payload[key]
+
+        await apply_requirement_operations(
+            db_session,
+            project_id=project_id,
+            workspace_id=workspace_id,
+            operations=[
+                {
+                    "op": "update",
+                    "kind": kind,
+                    "ref": {
+                        "kind": kind,
+                        "logical_uuid": original["logical_uuid"],
+                    },
+                    "fields": fields,
+                }
+            ],
+        )
 
         return created_id
+
+    @staticmethod
+    async def _reference_uuids(
+        db_session,
+        kind: str,
+        ids: list[int],
+        project_id: int,
+        workspace_id: int,
+    ) -> dict[int, str]:
+        from backend.database.model import (
+            ActorModel,
+            BusinessObjectModel,
+            DomainRuleModel,
+            FeatureModel,
+            FlowModel,
+        )
+
+        model = {
+            "actor": ActorModel,
+            "feature": FeatureModel,
+            "flow": FlowModel,
+            "business_object": BusinessObjectModel,
+            "domain_rule": DomainRuleModel,
+        }[kind]
+        rows = await db_session.execute(
+            select(model.id, model.logical_uuid).where(
+                model.id.in_(ids),
+                model.project_id == project_id,
+                model.workspace_id == workspace_id,
+            )
+        )
+        mapping = {int(row_id): str(logical_uuid) for row_id, logical_uuid in rows.all()}
+        missing = set(int(item) for item in ids) - set(mapping)
+        if missing:
+            raise ValueError(f"invalid_{kind}_reference: {sorted(missing)}")
+        return mapping
 
     @staticmethod
     async def _validate_edit_references(
@@ -963,65 +1040,120 @@ class AIAddDraftHandler:
     async def _persist_generated_object(
         self, target_type: str, generated: dict, project_id: int, db_session, workspace_id: int,
     ) -> int | None:
-        """Persist the generated object via the appropriate CRUD service."""
+        """Persist the generated object through the shared typed-operation executor."""
         from backend.api.modules.requirements_core.public import (
-            ActorCreateRequest,
-            BOAttributeCreateRequest,
-            BOCreateRequest,
-            FeatureCreateRequest,
-            FeatureUpdateRequest,
-            FlowCreateRequest,
+            apply_requirement_operations,
         )
 
+        operations: list[dict] = []
+        result_ref: str | None = None
         if target_type == "actor":
-            from backend.api.modules.requirements_core.public import ActorService
-            svc = ActorService()
-            req = ActorCreateRequest(name=generated["name"], description=generated.get("description", ""))
-            result = await svc.create_actor(project_id, req, db_session, confirmation_status='ai_assumption', workspace_id=workspace_id)
-            return result.actor_id
-
+            result_ref = "ai_add:actor"
+            operations = [
+                {
+                    "op": "create",
+                    "kind": "actor",
+                    "client_ref": result_ref,
+                    "fields": {
+                        "name": generated["name"],
+                        "description": generated.get("description", ""),
+                    },
+                }
+            ]
         elif target_type in ("feature_leaf", "feature_branch"):
-            from backend.api.modules.requirements_core.public import FeatureService
-            svc = FeatureService()
-            req = FeatureCreateRequest(
-                name=generated["name"],
-                description=generated.get("description", ""),
-                parent_id=generated.get("parent_id"),
-            )
-            result = await svc.create_feature(project_id, req, db_session, confirmation_status='ai_assumption', workspace_id=workspace_id)
-            actor_ids = generated.get("actor_ids", [])
-            if actor_ids:
-                update_req = FeatureUpdateRequest(actor_ids=actor_ids)
-                await svc.update_feature(project_id, result.feature_id, update_req, db_session, workspace_id=workspace_id)
-            return result.feature_id
-
-        elif target_type == "flow":
-            from backend.api.modules.requirements_core.public import FlowService
-            svc = FlowService()
-            req = FlowCreateRequest(
-                name=generated["name"],
-                description=generated.get("description", ""),
-                feature_ids=generated.get("feature_ids", []),
-            )
-            result = await svc.create_flow(project_id, req, db_session, confirmation_status='ai_assumption', workspace_id=workspace_id)
-            return result.flow_id
-
-        elif target_type == "business_object":
-            from backend.api.modules.requirements_core.public import BusinessObjectService
-            svc = BusinessObjectService()
-            req = BOCreateRequest(name=generated["name"], description=generated.get("description", ""))
-            bo_result = await svc.create_business_object(project_id, req, db_session, confirmation_status='ai_assumption', workspace_id=workspace_id)
-            for attr in generated.get("attributes", []):
-                attr_req = BOAttributeCreateRequest(
-                    name=attr["name"],
-                    description=attr.get("description", ""),
-                    data_type=attr.get("data_type", "string"),
-                    example=attr.get("example", ""),
+            result_ref = "ai_add:feature"
+            fields: dict = {
+                "name": generated["name"],
+                "description": generated.get("description", ""),
+            }
+            parent_id = generated.get("parent_id")
+            if parent_id is not None:
+                parent_uuids = await self._reference_uuids(
+                    db_session, "feature", [int(parent_id)], project_id, workspace_id
                 )
-                await svc.create_business_object_attribute(project_id, bo_result.business_object_id, attr_req, db_session, workspace_id=workspace_id)
-            return bo_result.business_object_id
+                fields["parent"] = {
+                    "kind": "feature",
+                    "logical_uuid": parent_uuids[int(parent_id)],
+                }
+            actor_ids = [int(item) for item in generated.get("actor_ids", [])]
+            if actor_ids:
+                actor_uuids = await self._reference_uuids(
+                    db_session, "actor", actor_ids, project_id, workspace_id
+                )
+                fields["actors"] = [
+                    {"kind": "actor", "logical_uuid": actor_uuids[actor_id]}
+                    for actor_id in actor_ids
+                ]
+            operations = [
+                {
+                    "op": "create",
+                    "kind": "feature",
+                    "client_ref": result_ref,
+                    "fields": fields,
+                }
+            ]
+        elif target_type == "flow":
+            result_ref = "ai_add:flow"
+            feature_ids = [int(item) for item in generated.get("feature_ids", [])]
+            feature_uuids = await self._reference_uuids(
+                db_session, "feature", feature_ids, project_id, workspace_id
+            )
+            operations = [
+                {
+                    "op": "create",
+                    "kind": "flow",
+                    "client_ref": result_ref,
+                    "fields": {
+                        "name": generated["name"],
+                        "description": generated.get("description", ""),
+                        "features": [
+                            {"kind": "feature", "logical_uuid": feature_uuids[item]}
+                            for item in feature_ids
+                        ],
+                    },
+                }
+            ]
+        elif target_type == "business_object":
+            result_ref = "ai_add:business_object"
+            operations = [
+                {
+                    "op": "create",
+                    "kind": "business_object",
+                    "client_ref": result_ref,
+                    "fields": {
+                        "name": generated["name"],
+                        "description": generated.get("description", ""),
+                    },
+                }
+            ]
+            for attribute in generated.get("attributes", []):
+                operations.append(
+                    {
+                        "op": "create",
+                        "kind": "business_object_attribute",
+                        "fields": {
+                            "name": attribute["name"],
+                            "description": attribute.get("description", ""),
+                            "data_type": attribute.get("data_type", "string"),
+                            "example": attribute.get("example", ""),
+                            "business_object": {
+                                "kind": "business_object",
+                                "client_ref": result_ref,
+                            },
+                        },
+                    }
+                )
+        else:
+            return None
 
-        return None
+        outcome = await apply_requirement_operations(
+            db_session,
+            project_id=project_id,
+            workspace_id=workspace_id,
+            operations=operations,
+            confirmation_status="ai_assumption",
+        )
+        return int(outcome.refs[result_ref]["id"])
 
     @staticmethod
     async def _get_session_or_raise(session_id: int, session):

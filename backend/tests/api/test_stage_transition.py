@@ -4,7 +4,7 @@ from unittest.mock import patch
 import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -12,8 +12,9 @@ if "LLM_CONFIG_ENCRYPTION_KEY" not in os.environ:
     os.environ["LLM_CONFIG_ENCRYPTION_KEY"] = "rK9PjN_wO2v5gVjHqX8zL1_pT5yW3xM8mU7bC4tN2zI="
 
 from backend.api.modules.diagnosis_quality.finding.application.finding_service import FindingService
-from backend.database.database import Base, get_session
+from backend.database.database import Base, ProtocolAsyncSession, get_session
 from backend.database.model import (
+    ActivityEventModel,
     ActorModel,
     AuditLogModel,
     BranchWorkspaceModel,
@@ -24,6 +25,7 @@ from backend.database.model import (
     RequirementBranchModel,
     ScenarioAcceptanceCriterionModel,
     ScenarioModel,
+    ScopeModel,
     feature_actor_table,
     flow_step_actor_table,
 )
@@ -43,16 +45,21 @@ async def transition_test_db():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
-    session_factory = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    session_factory = sessionmaker(engine, class_=ProtocolAsyncSession, expire_on_commit=False)
 
     async def override_get_session():
-        async with session_factory() as session:
-            try:
-                yield session
-                await session.commit()
-            except Exception:
+        session = session_factory()
+        try:
+            yield session
+        except Exception:
+            operation = session.info.get("operation")
+            if operation is None or not operation.mutable:
                 await session.rollback()
-                raise
+            raise
+        else:
+            operation = session.info.get("operation")
+            if operation is None or not operation.mutable:
+                await session.close()
 
     app.dependency_overrides[get_session] = override_get_session
     yield session_factory
@@ -151,9 +158,9 @@ async def test_stage_transition_endpoints(transition_test_db):
 
     # 1. Create a blank project
     create_payload = {
-        "user_requirements": "Test PRD requirements",
-        "project_name": "Test Project",
-        "project_description": "Test Description"
+        "name": "Test Project",
+        "initial_intent": "Test PRD requirements",
+        "description": "Test Description"
     }
     response = client.post("/api/blank_projects", json=create_payload)
     assert response.status_code == 200
@@ -262,3 +269,119 @@ async def test_stage_transition_endpoints(transition_test_db):
         json={"stage": "invalid-stage-name"}
     )
     assert response.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_stage_metadata_refreshes_workspace_activity_without_model_revision(
+    transition_test_db,
+):
+    client = TestClient(app)
+    _register_and_login(client)
+    project_id = client.post(
+        "/api/blank_projects",
+        json={"name": "Stage metadata events", "initial_intent": "Refresh current branch", "description": ""},
+    ).json()["projectId"]
+    branch = client.post(
+        f"/api/projects/{project_id}/branches",
+        json={"name": "feature/events", "from_ref": "main"},
+    )
+    assert branch.status_code == 201, branch.text
+    await _complete_what_stage(transition_test_db, project_id, branch_name="feature/events")
+
+    async def snapshot():
+        async with transition_test_db() as session:
+            ws = (await session.execute(
+                sa.select(BranchWorkspaceModel)
+                .join(RequirementBranchModel, RequirementBranchModel.id == BranchWorkspaceModel.branch_id)
+                .where(RequirementBranchModel.name == "feature/events")
+            )).scalar_one()
+            events = (await session.execute(
+                sa.select(ActivityEventModel)
+                .where(
+                    ActivityEventModel.scope_type == "workspace",
+                    ActivityEventModel.scope_id == ws.id,
+                )
+                .order_by(ActivityEventModel.sequence.asc())
+            )).scalars().all()
+            return {
+                "ws_id": ws.id,
+                "revision": ws.model_revision,
+                "sequence": ws.activity_sequence,
+                "unlocked": ws.unlocked_stages,
+                "kano": ws.kano_status,
+                "events": [
+                    (event.sequence, event.event_type, event.scope_type, event.scope_id, event.workspace_id, bool(event.requires_projection))
+                    for event in events
+                ],
+            }
+
+    before = await snapshot()
+    with patch.object(FindingService, "list_findings", return_value=[]):
+        entered = client.post(
+            f"/api/projects/{project_id}/stage-transition?branch=feature/events",
+            json={"action": "enter_how", "force": False},
+        )
+    assert entered.status_code == 200, entered.text
+    assert entered.json()["status"] == "unlocked"
+    after_enter = await snapshot()
+    assert after_enter["revision"] == before["revision"]
+    assert after_enter["sequence"] == before["sequence"] + 1, after_enter
+    assert len(after_enter["events"]) == len(before["events"]) + 1
+    assert after_enter["events"][-1] == (
+        after_enter["sequence"], "project.stage.transition", "workspace",
+        after_enter["ws_id"], after_enter["ws_id"], False,
+    )
+
+    async with transition_test_db() as session:
+        feature = (await session.execute(
+            sa.select(FeatureModel).where(
+                FeatureModel.workspace_id == after_enter["ws_id"]
+            )
+        )).scalars().first()
+        session.add(ScopeModel(
+            workspace_id=after_enter["ws_id"],
+            feature_id=feature.id,
+            status="current",
+            reason="manual decision",
+        ))
+        await session.commit()
+
+    skip_headers = {"Idempotency-Key": "stage-metadata-skip"}
+    skipped = client.post(
+        f"/api/projects/{project_id}/scope/skip_kano?branch=feature/events",
+        headers=skip_headers,
+    )
+    assert skipped.status_code == 200, skipped.text
+    after_skip = await snapshot()
+    assert after_skip["kano"] == "skipped"
+    assert after_skip["revision"] == after_enter["revision"]
+    assert after_skip["sequence"] == after_enter["sequence"] + 1
+    assert after_skip["events"][-1] == (
+        after_skip["sequence"], "requirement.scope.kano.skip", "workspace",
+        after_skip["ws_id"], after_skip["ws_id"], False,
+    )
+
+    replay = client.post(
+        f"/api/projects/{project_id}/scope/skip_kano?branch=feature/events",
+        headers=skip_headers,
+    )
+    assert replay.status_code == 200, replay.text
+    after_replay = await snapshot()
+    assert after_replay["kano"] == "skipped"
+    assert after_replay["revision"] == after_skip["revision"]
+    assert after_replay["sequence"] == after_skip["sequence"]
+    assert after_replay["events"] == after_skip["events"]
+
+    reset = client.post(
+        f"/api/projects/{project_id}/scope/reset_kano?branch=feature/events",
+        headers={"Idempotency-Key": "stage-metadata-reset"},
+    )
+    assert reset.status_code == 200, reset.text
+    after_reset = await snapshot()
+    assert after_reset["kano"] == "missing"
+    assert after_reset["revision"] == after_replay["revision"]
+    assert after_reset["sequence"] == after_replay["sequence"] + 1
+    assert after_reset["events"][-1] == (
+        after_reset["sequence"], "requirement.scope.kano.reset", "workspace",
+        after_reset["ws_id"], after_reset["ws_id"], False,
+    )

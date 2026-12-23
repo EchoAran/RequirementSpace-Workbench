@@ -118,6 +118,10 @@ async def test_locale_preference_api_endpoints(test_db):
         p = ProjectModel(name="Locale Config Test", description="Desc", owner_user_id=owner_id, user_requirements="Reqs")
         session.add(p)
         await session.commit()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=p.id, user_id=p.owner_user_id, role="owner", status="active"))
+        await session.flush()
+        await session.commit()
         project_public_id = p.public_id
         project_id = p.id
 

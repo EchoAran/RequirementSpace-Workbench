@@ -20,7 +20,7 @@ from backend.database.model import (
     UserModel,
 )
 
-from .context import BranchAccess, Principal, ProjectAccess
+from .context import BranchAccess, OperationContext, Principal, ProjectAccess
 from .errors import ApplicationError
 
 logger = get_logger(__name__)
@@ -50,15 +50,25 @@ async def load_principal(session: AsyncSession, user_id: int) -> Principal:
         raise ApplicationError("authentication_required", 401)
     if not user.is_active:
         raise ApplicationError("account_disabled", 401)
-    return Principal(user_id=user.id)
+    delegation = session.info.get("delegation_scope")
+    return Principal(user_id=user.id, delegation=delegation)
+
+
+_UNSET = object()
 
 
 async def require_project_member(
     session: AsyncSession,
     project_public_id: str,
     user_id: int,
+    *,
+    delegation=_UNSET,
 ) -> ProjectAccess:
-    """解析活跃项目成员；非成员统一按 404 处理，避免泄露项目存在性。"""
+    """解析活跃项目成员；非成员统一按 404 处理，避免泄露项目存在性。
+
+    HTTP 适配层从 session.info 取得委托边界；非 HTTP 调用必须显式传入
+    ``delegation``，不能依赖请求会话是否恰好被写过。
+    """
     query = (
         select(ProjectModel, ProjectMemberModel)
         .outerjoin(
@@ -76,6 +86,15 @@ async def require_project_member(
     project, member = row
     if not member or member.status != ProjectMemberStatus.ACTIVE.value:
         raise ApplicationError("project_not_found", 404)
+
+    if delegation is _UNSET:
+        delegation = session.info.get("delegation_scope")
+    if delegation is not None and not delegation.allows_project(project.public_id):
+        raise ApplicationError(
+            "project_not_authorized",
+            403,
+            detail={"code": "project_not_authorized"},
+        )
 
     return ProjectAccess(project=project, member=member, member_role=member.role)
 

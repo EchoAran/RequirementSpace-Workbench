@@ -1,7 +1,7 @@
 import asyncio
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from backend.core.generators.acceptance_criteria_generator import (
     AcceptanceCriteriaGenerator,
@@ -82,6 +82,50 @@ class AcceptanceCriteriaGenerationService:
             session=session,
             workspace_id=workspace_id,
         )
+
+    async def generate_inline_acceptance_criteria(
+        self,
+        *,
+        scenario_name: str,
+        scenario_content: str,
+        actor_name: str = "",
+        actor_description: str = "",
+        feature_name: str = "",
+        feature_description: str = "",
+        user_requirements: str = "",
+        user_feedback: str | None = None,
+    ) -> list[str]:
+        """直接以结构化场景调用与工作区相同的生成/校验核心，不写业务表。"""
+        actor = ActorNode(
+            actorId=1,
+            actorName=actor_name or "用户",
+            actorDescription=actor_description or "",
+        )
+        feature = FeatureNode(
+            featureId=1,
+            featureName=feature_name or "功能",
+            featureDescription=feature_description or "",
+            actorIds=[actor.actorId],
+        )
+        scenario = ScenarioNode(
+            scenarioId=1,
+            scenarioName=scenario_name,
+            scenarioContent=scenario_content,
+            featureId=feature.featureId,
+            actorId=actor.actorId,
+        )
+        raw = await self._generate_acceptance_criteria_for_pair(
+            user_requirements=user_requirements,
+            actor=actor,
+            feature=feature,
+            scenarios=[scenario],
+            user_feedback=user_feedback,
+            semaphore=asyncio.Semaphore(1),
+        )
+        validated = self._validate_generated_acceptance_criteria(
+            raw, {scenario.scenarioId}
+        )
+        return validated[0]["acceptance_criteria"]
 
     async def _create_draft_for_scenarios(
         self,
@@ -203,6 +247,8 @@ class AcceptanceCriteriaGenerationService:
         scenario_ids: list[int],
         session,
         workspace_id: int,
+        *,
+        append: bool = False,
     ) -> dict:
         draft_payload, _ = await self._generate_preview(
             project_id=project_id,
@@ -211,12 +257,14 @@ class AcceptanceCriteriaGenerationService:
             user_feedback=None,
             session=session,
             workspace_id=workspace_id,
+            allow_existing_criteria=append,
         )
 
         result = await self._persist_acceptance_criteria_generation_draft(
             draft=draft_payload,
             session=session,
             workspace_id=workspace_id,
+            append=append,
         )
         changed_targets = [
             ("acceptance_criterion", uid)
@@ -251,6 +299,8 @@ class AcceptanceCriteriaGenerationService:
         user_feedback: str | None,
         session,
         workspace_id: int,
+        *,
+        allow_existing_criteria: bool = False,
     ) -> tuple[dict, dict]:
         (
             user_requirements,
@@ -262,6 +312,7 @@ class AcceptanceCriteriaGenerationService:
             scenario_ids=scenario_ids,
             session=session,
             workspace_id=workspace_id,
+            allow_existing_criteria=allow_existing_criteria,
         )
 
         generated_acceptance_criteria = (
@@ -294,7 +345,7 @@ class AcceptanceCriteriaGenerationService:
         }
 
         response_payload = {
-            "project_id": project_id,
+            "project_id": await self._project_public_id(session, project_id),
             "scenario_acceptance_criteria": [
                 {
                     "scenario_id": item["scenario_id"],
@@ -313,6 +364,8 @@ class AcceptanceCriteriaGenerationService:
         scenario_ids: list[int] | None,
         session,
         workspace_id: int,
+        *,
+        allow_existing_criteria: bool = False,
     ) -> tuple[
         str,
         dict[int, ActorNode],
@@ -324,6 +377,7 @@ class AcceptanceCriteriaGenerationService:
             scenario_ids,
             session,
             workspace_id=workspace_id,
+            allow_existing_criteria=allow_existing_criteria,
         )
 
     @staticmethod
@@ -483,47 +537,111 @@ class AcceptanceCriteriaGenerationService:
         draft: dict,
         session,
         workspace_id: int,
+        *,
+        append: bool = False,
     ) -> dict:
-        from backend.database.model import ScenarioAcceptanceCriterionModel
+        from backend.api.modules.requirements_core.application.operations import (
+            apply_requirement_operations,
+        )
+        from backend.database.model import ScenarioAcceptanceCriterionModel, ScenarioModel
 
         project_id = draft["project_id"]
         scenario_ids = draft["scenario_ids"]
 
-        stmt = select(ScenarioAcceptanceCriterionModel.id).where(
-            ScenarioAcceptanceCriterionModel.scenario_id.in_(
-                scenario_ids
+        stmt = (
+            select(ScenarioAcceptanceCriterionModel.id)
+            .join(ScenarioModel, ScenarioModel.id == ScenarioAcceptanceCriterionModel.scenario_id)
+            .where(
+                ScenarioAcceptanceCriterionModel.scenario_id.in_(scenario_ids),
+                ScenarioModel.workspace_id == workspace_id,
             )
         )
-        stmt = stmt.where(ScenarioAcceptanceCriterionModel.workspace_id == workspace_id)
-        existing_criteria_result = await session.execute(stmt)
-
-        if existing_criteria_result.first() is not None:
+        existing_positions: dict[int, int] = {}
+        if append:
+            # 场景确认可显式追加生成验收标准：同场景已有标准时从最大位置之后续排。
+            rows = await session.execute(
+                select(
+                    ScenarioAcceptanceCriterionModel.scenario_id,
+                    func.max(ScenarioAcceptanceCriterionModel.position),
+                )
+                .join(
+                    ScenarioModel,
+                    ScenarioModel.id == ScenarioAcceptanceCriterionModel.scenario_id,
+                )
+                .where(
+                    ScenarioAcceptanceCriterionModel.scenario_id.in_(scenario_ids),
+                    ScenarioModel.workspace_id == workspace_id,
+                )
+                .group_by(ScenarioAcceptanceCriterionModel.scenario_id)
+            )
+            existing_positions = {
+                int(scenario_id): int(top or 0) for scenario_id, top in rows.all()
+            }
+        elif (await session.execute(stmt)).first() is not None:
             raise ValueError("acceptance_criteria_already_exist")
 
-        acceptance_criterion_count = 0
-        created_acs = []
-
-        for item in draft["scenario_acceptance_criteria"]:
-            for position, criterion in enumerate(
-                item["acceptance_criteria"],
-                start=1,
-            ):
-                ac = ScenarioAcceptanceCriterionModel(
-                    workspace_id=workspace_id,
-                    scenario_id=item["scenario_id"],
-                    position=position,
-                    content=criterion,
-                    confirmation_status='ai_assumption',
+        scenario_uuids = dict(
+            (
+                await session.execute(
+                    select(ScenarioModel.id, ScenarioModel.logical_uuid).where(
+                        ScenarioModel.id.in_(scenario_ids),
+                        ScenarioModel.workspace_id == workspace_id,
+                    )
                 )
-                session.add(ac)
-                created_acs.append(ac)
-                acceptance_criterion_count += 1
+            ).all()
+        )
+        missing = set(scenario_ids) - set(scenario_uuids)
+        if missing:
+            raise ValueError("scenario_not_found")
 
-        await session.flush()
+        operations: list[dict] = []
+        for item in draft["scenario_acceptance_criteria"]:
+            start_position = existing_positions.get(item["scenario_id"], 0) + 1
+            for position, criterion in enumerate(
+                item["acceptance_criteria"], start=start_position
+            ):
+                operations.append(
+                    {
+                        "op": "create",
+                        "kind": "acceptance_criterion",
+                        "fields": {
+                            "content": criterion,
+                            "position": position,
+                            "scenario": {
+                                "kind": "scenario",
+                                "logical_uuid": scenario_uuids[item["scenario_id"]],
+                            },
+                        },
+                    }
+                )
+
+        outcome = await apply_requirement_operations(
+            session,
+            project_id=project_id,
+            workspace_id=workspace_id,
+            operations=operations,
+            confirmation_status="ai_assumption",
+        )
 
         return {
-            "project_id": project_id,
-            "acceptance_criterion_count": acceptance_criterion_count,
-            "ac_logical_uuids": [ac.logical_uuid for ac in created_acs],
+            # 对外结果使用项目 public_id：草稿载荷保存的是写库用的主键。
+            "project_id": await AcceptanceCriteriaGenerationService._project_public_id(
+                session, project_id
+            ),
+            "acceptance_criterion_count": len(operations),
+            "ac_logical_uuids": [
+                item["logical_uuid"] for item in outcome.affected
+            ],
             "message": "acceptance_criteria_created",
         }
+
+    @staticmethod
+    async def _project_public_id(session, project_id: int) -> str:
+        from backend.database.model import ProjectModel
+
+        public_id = await session.scalar(
+            select(ProjectModel.public_id).where(ProjectModel.id == project_id)
+        )
+        if public_id is None:
+            raise ValueError("project_not_found")
+        return str(public_id)

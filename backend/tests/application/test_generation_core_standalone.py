@@ -75,7 +75,7 @@ async def patch_environment(tmp_path):
                 name="main",
                 is_default=True,
                 is_protected=False,
-                created_by_user_id=1,
+                created_by_user_id=1, responsible_user_id=1,
             )
         )
         await session.flush()

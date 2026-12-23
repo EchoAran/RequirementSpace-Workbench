@@ -152,10 +152,13 @@ async def seeded_project(db_session) -> int:
     )
     db_session.add(project)
     await db_session.flush()
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    db_session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+    await db_session.flush()
     await db_session.refresh(project)
 
     # Add an actor for scenario generation context
-    branch = RequirementBranchModel(project_id=project.id, name="test-candidates")
+    branch = RequirementBranchModel(project_id=project.id, responsible_user_id=1, name="test-candidates")
     db_session.add(branch)
     await db_session.flush()
     workspace = BranchWorkspaceModel(
@@ -719,7 +722,7 @@ class TestFlowChoiceGroupIntegration:
         branch = RequirementBranchModel(
             project_id=project_id,
             name="feature/flow-test",
-            created_by_user_id=1,
+            created_by_user_id=1, responsible_user_id=1,
             head_commit_id=None,
         )
         db_session.add(branch)

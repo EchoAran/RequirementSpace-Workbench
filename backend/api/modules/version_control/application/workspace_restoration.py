@@ -54,6 +54,9 @@ def restore_workspace_from_state(
     meta = state_dict.get("project_metadata", {})
     target_workspace.user_requirements = meta.get("user_requirements", "")
     target_workspace.kano_status = meta.get("kano_status", "missing")
+    target_workspace.kano_generation_status = None
+    target_workspace.kano_generation_run_id = None
+    target_workspace.kano_generation_draft_id = None
     target_workspace.unlocked_stages = meta.get("unlocked_stages", "")
 
     # Actors establish references used by later aggregates.
@@ -282,6 +285,13 @@ def restore_workspace_from_state(
     db.flush()
 
     # Scope decisions close over restored features.
+    import base64
+
+    def _picture(value):
+        if not value:
+            return None
+        return base64.b64decode(value)
+
     for scp_data in state_dict.get("scopes", []):
         feat = feat_uuid_map.get(scp_data.get("feature_logical_uuid"))
         if feat:
@@ -292,6 +302,8 @@ def restore_workspace_from_state(
                 status=scp_data.get("status", ""),
                 positive_summary=scp_data.get("positive_summary"),
                 negative_summary=scp_data.get("negative_summary"),
+                positive_picture=_picture(scp_data.get("positive_picture")),
+                negative_picture=_picture(scp_data.get("negative_picture")),
                 reason=scp_data.get("reason", ""),
                 kano_category=scp_data.get("kano_category"),
                 kano_category_name=scp_data.get("kano_category_name"),
@@ -317,6 +329,9 @@ def copy_workspace(
 
     target_workspace.user_requirements = source_workspace.user_requirements or ""
     target_workspace.kano_status = source_workspace.kano_status or "missing"
+    target_workspace.kano_generation_status = None
+    target_workspace.kano_generation_run_id = None
+    target_workspace.kano_generation_draft_id = None
     target_workspace.unlocked_stages = source_workspace.unlocked_stages or ""
 
     # Actors are copied before dependent entities.
@@ -529,6 +544,8 @@ def copy_workspace(
                 status=scp.status,
                 positive_summary=scp.positive_summary,
                 negative_summary=scp.negative_summary,
+                positive_picture=scp.positive_picture,
+                negative_picture=scp.negative_picture,
                 reason=scp.reason,
                 kano_category=scp.kano_category,
                 kano_category_name=scp.kano_category_name,
@@ -606,12 +623,6 @@ def scrub_workspace(db: Session, workspace_id: int) -> None:
     for model in _SCRUB_ENTITY_MODELS:
         db.execute(model.__table__.delete().where(model.workspace_id == workspace_id))
 
-    # Decision artifacts are transient and are not part of the restored state payload.
-    choice_ids = set(db.scalars(
-        select(ChoiceGroupModel.id).where(ChoiceGroupModel.workspace_id == workspace_id)
-    ).all())
-    if choice_ids:
-        db.execute(ChoiceModel.__table__.delete().where(ChoiceModel.choice_group_id.in_(choice_ids)))
-    db.execute(ChoiceGroupModel.__table__.delete().where(ChoiceGroupModel.workspace_id == workspace_id))
-
+    # Decision artifacts are preserved: completed selections and their audit/history
+    # remain readable across merge and restore.  Only model rows are rebuilt here.
     db.flush()

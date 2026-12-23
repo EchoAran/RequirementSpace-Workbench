@@ -56,6 +56,9 @@ async def test_next_suggestion_perception_insertion_order(db_session):
     )
     db_session.add(project)
     await db_session.flush()
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    db_session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+    await db_session.flush()
     _, workspace = await db_session.run_sync(lambda s: create_initial_workspace(s, project))
     workspace_id = workspace.id
     await db_session.commit()
@@ -234,6 +237,9 @@ async def test_perception_poll_advances_after_empty_result(db_session):
     )
     db_session.add(project)
     await db_session.flush()
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    db_session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+    await db_session.flush()
     _, workspace = await db_session.run_sync(lambda s: create_initial_workspace(s, project))
     workspace_id = workspace.id
     await db_session.commit()
@@ -284,6 +290,9 @@ async def test_perception_slot_filling_flow(db_session):
         unlocked_stages="what,how",
     )
     db_session.add(project)
+    await db_session.flush()
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    db_session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
     await db_session.flush()
     _, workspace = await db_session.run_sync(lambda s: create_initial_workspace(s, project))
     workspace_id = workspace.id
@@ -373,6 +382,9 @@ async def test_perception_slot_filling_discard_draft(db_session):
     )
     db_session.add(project)
     await db_session.flush()
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    db_session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+    await db_session.flush()
     _, workspace = await db_session.run_sync(lambda s: create_initial_workspace(s, project))
     workspace_id = workspace.id
     await db_session.commit()
@@ -420,6 +432,9 @@ async def test_perception_slot_filling_confirm_unsupported_kind(db_session):
     )
     db_session.add(project)
     await db_session.flush()
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    db_session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+    await db_session.flush()
     _, workspace = await db_session.run_sync(lambda s: create_initial_workspace(s, project))
     workspace_id = workspace.id
     await db_session.commit()
@@ -453,6 +468,9 @@ async def test_perception_slot_filling_confirm_nonexistent_draft(db_session):
     project = ProjectModel(name="Missing draft", description="Missing draft workspace", owner_user_id=1)
     db_session.add(project)
     await db_session.flush()
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    db_session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+    await db_session.flush()
     _, workspace = await db_session.run_sync(lambda s: create_initial_workspace(s, project))
     workspace_id = workspace.id
     """Confirming a non-existent draft raises ValueError."""
@@ -469,6 +487,9 @@ async def test_perception_slot_filling_confirm_nonexistent_draft(db_session):
 async def test_perception_slot_filling_regenerate_nonexistent_draft(db_session):
     project = ProjectModel(name="Missing draft", description="Missing draft workspace", owner_user_id=1)
     db_session.add(project)
+    await db_session.flush()
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    db_session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
     await db_session.flush()
     _, workspace = await db_session.run_sync(lambda s: create_initial_workspace(s, project))
     workspace_id = workspace.id

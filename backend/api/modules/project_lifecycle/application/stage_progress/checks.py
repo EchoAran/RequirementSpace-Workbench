@@ -214,6 +214,12 @@ def how_stage_checks(
 
 def scope_stage_checks(leaf_features, scoped_feature_ids, kano_status):
     checks = []
+    if not leaf_features:
+        checks.append({
+            "code": "missing_leaf_features",
+            "message": "stageProgress.checks.missing_leaf_features",
+            "targets": [],
+        })
     leaf_not_scoped = [
         feature
         for feature in leaf_features
@@ -235,7 +241,11 @@ def scope_stage_checks(leaf_features, scoped_feature_ids, kano_status):
     if kano_status not in ("generated", "skipped"):
         checks.append({
             "code": "kano_not_ready",
-            "message": "stageProgress.checks.kano_not_ready",
+            "message": (
+                "stageProgress.checks.kano_failed"
+                if kano_status == "failed"
+                else "stageProgress.checks.kano_not_ready"
+            ),
             "targets": [],
         })
     return checks
@@ -304,27 +314,27 @@ def stage_next_action(stage, status_code, public_project_id):
     }
 
 
-def stage_analysis_status(latest_job, running):
-    if latest_job is None:
-        return {
-            "status": "idle",
-            "job_id": None,
-            "started_at": None,
-            "message": None,
-        }
+def stage_analysis_status(latest_job, running, kano_generation_status=None):
     started_at = (
         latest_job.created_at.isoformat()
-        if latest_job.created_at
+        if latest_job is not None and latest_job.created_at
         else None
     )
-    if running:
+    if latest_job is not None and latest_job.status in ("running", "pending"):
         return {
             "status": "running",
             "job_id": latest_job.id,
             "started_at": started_at,
             "message": "stageProgress.analysis.running",
         }
-    if latest_job.status == "failed":
+    if running and kano_generation_status == "generating":
+        return {
+            "status": "running",
+            "job_id": None,
+            "started_at": None,
+            "message": "stageProgress.analysis.kano_generating",
+        }
+    if latest_job is not None and latest_job.status == "failed":
         return {
             "status": "failed",
             "job_id": latest_job.id,
@@ -333,6 +343,13 @@ def stage_analysis_status(latest_job, running):
                 latest_job.error_message
                 or "stageProgress.analysis.failed"
             ),
+        }
+    if kano_generation_status == "failed":
+        return {
+            "status": "failed",
+            "job_id": latest_job.id if latest_job is not None else None,
+            "started_at": started_at if latest_job is not None else None,
+            "message": "stageProgress.analysis.kano_failed",
         }
     return {
         "status": "idle",

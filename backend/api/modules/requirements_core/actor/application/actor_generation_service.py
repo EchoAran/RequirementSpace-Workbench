@@ -8,10 +8,29 @@ from backend.core.generators.actors_generator import (
 )
 from backend.core.notifier import get_notifier
 
+from backend.api.modules.requirements_core.generation_context import (
+    load_generation_project_public_id,
+)
+
 
 class ActorGenerationService:
     def __init__(self):
         self._actors_generator = ActorsGenerator()
+
+    async def generate_inline(
+        self,
+        *,
+        user_requirements: str,
+        user_feedback: str | None = None,
+    ) -> dict:
+        """零项目直接输入：只调用生成核心，不保存草稿或任何业务资源。"""
+        raw = await self._actors_generator.generate(
+            ActorsGeneratorInput(
+                user_requirements=user_requirements,
+                user_feedback=user_feedback,
+            )
+        )
+        return {"actors": self._normalize_generated_actors(raw)}
 
     async def create_draft(
         self,
@@ -122,6 +141,12 @@ class ActorGenerationService:
         from backend.api.modules.decision_workflow.public import GenerativeDraftStore
         await GenerativeDraftStore.delete_draft(draft_id, owner_user_id, session)
 
+        # 对外结果使用项目 public_id：草稿载荷保存的是写库用的主键。
+        from backend.database.model import ProjectModel
+
+        result["project_id"] = await session.scalar(
+            select(ProjectModel.public_id).where(ProjectModel.id == draft["project_id"])
+        )
         return result
 
     async def discard_draft(
@@ -174,7 +199,9 @@ class ActorGenerationService:
         }
 
         response_payload = {
-            "project_id": project_id,
+            "project_id": await load_generation_project_public_id(
+                session, project_id
+            ),
             "actors": actors,
         }
 
@@ -224,22 +251,23 @@ class ActorGenerationService:
         session,
         workspace_id: int,
     ) -> dict:
-        from backend.database.model import ActorModel
+        from backend.api.modules.requirements_core.application.generation_operations import (
+            actor_draft_operations,
+        )
+        from backend.api.modules.requirements_core.application.operations import (
+            apply_requirement_operations,
+        )
 
         project_id = draft["project_id"]
 
-        for item in draft["actors"]:
-            session.add(
-                ActorModel(
-                    project_id=project_id,
-                    workspace_id=workspace_id,
-                    name=item["actor_name"],
-                    description=item["actor_description"],
-                    confirmation_status='ai_assumption',
-                )
-            )
-
-        await session.flush()
+        # 生成草稿确认按 append 语义追加参与者，既有参与者保持不动。
+        await apply_requirement_operations(
+            session,
+            project_id=project_id,
+            workspace_id=workspace_id,
+            operations=actor_draft_operations(draft),
+            confirmation_status="ai_assumption",
+        )
 
         return {
             "project_id": project_id,

@@ -66,6 +66,10 @@ async def test_locale_default_values(tmp_path):
         )
         session.add(project)
         await session.commit()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
+        await session.commit()
 
         # Query and assert defaults
         assert user.preferred_locale == "zh-CN"

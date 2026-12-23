@@ -73,11 +73,14 @@ async def client_with_auth(test_db):
         )
         session.add(project)
         await session.flush()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
 
         branch = RequirementBranchModel(
             project_id=project.id,
             name="domain-rule-test",
-            created_by_user_id=user_id,
+            created_by_user_id=user_id, responsible_user_id=user_id,
         )
         session.add(branch)
         await session.flush()
@@ -123,14 +126,14 @@ def test_list_and_create_domain_rules(client_with_auth):
         "title": "Idempotent Transaction Rule",
         "statement": "Duplicate payment submissions with the same idempotency key must return cached result.",
         "origin": "manual",
-        "confirmationStatus": "confirmed",
+        "confirmationStatus": "needs_confirmation",
     }
     create_resp = client.post(f"/api/projects/{project_id}/rules", json=create_payload)
     assert create_resp.status_code == 201
     created_rule = create_resp.json()
     assert created_rule["title"] == create_payload["title"]
     assert created_rule["statement"] == create_payload["statement"]
-    assert created_rule["confirmationStatus"] == "confirmed"
+    assert created_rule["confirmationStatus"] == "needs_confirmation"
     rule_id = created_rule["id"]
 
     # List again
@@ -160,11 +163,11 @@ def test_get_update_and_delete_domain_rule(client_with_auth):
     # Update rule
     update_resp = client.put(
         f"/api/projects/{project_id}/rules/{rule_id}",
-        json={"title": "Updated Title", "statement": "Updated Statement", "confirmationStatus": "confirmed"},
+        json={"title": "Updated Title", "statement": "Updated Statement"},
     )
     assert update_resp.status_code == 200
     assert update_resp.json()["title"] == "Updated Title"
-    assert update_resp.json()["confirmationStatus"] == "confirmed"
+    assert update_resp.json()["confirmationStatus"] == "needs_confirmation"
 
     # Delete rule
     del_resp = client.delete(f"/api/projects/{project_id}/rules/{rule_id}")

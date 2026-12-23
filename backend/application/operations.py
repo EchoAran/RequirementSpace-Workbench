@@ -13,11 +13,12 @@ import hashlib
 import json
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from sqlalchemy import event, insert, inspect as sa_inspect, or_, select, text, update
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import set_committed_value
 
 from backend.application.errors import ApplicationError
 from backend.database.model import (
@@ -77,6 +78,15 @@ MODEL_FACT_TABLES = frozenset(
 )
 PROJECT_MODEL_COLUMNS = frozenset({"user_requirements"})
 WORKSPACE_MODEL_COLUMNS = frozenset({"user_requirements"})
+# Stage metadata changes refresh the current branch but do not create a new
+# requirement-model revision. Workspace events carry requires_projection=false.
+WORKSPACE_ACTIVITY_COLUMNS = frozenset({
+    "unlocked_stages",
+    "kano_status",
+    "kano_generation_status",
+    "kano_generation_run_id",
+    "kano_generation_draft_id",
+})
 EXCLUDED_TABLES = frozenset({"operation_receipts", "activity_events"})
 
 # 写入依据：user 表示由用户动作驱动的模型写入，必须携带 expected_model_revision；
@@ -142,6 +152,9 @@ class OperationState:
     actor_user_id: int | None = None
     branch_ref: str | None = None
     scope_project_id: str | None = None
+    # 生命周期动作的稳定身份事实：请求定位别名与该资源当时的归属，随成功回执持久化。
+    resource_alias: str | None = None
+    resource_owner_user_id: int | None = None
     target_workspace_id: int | None = None
     claimed_workspace_id: int | None = None
     write_basis: str = WRITE_BASIS_USER
@@ -152,6 +165,8 @@ class OperationState:
     response_body: str | None = None
     response_media_type: str | None = None
     result: Any = None
+    # 动作声明的端点公开成功模式：中立结果登记为回执时按它序列化响应正文。
+    response_model: Any = None
     model_revision: int | None = None
     activity_cursor: str | None = None
     receipt_id: int | None = None
@@ -160,6 +175,8 @@ class OperationState:
     _pending: _PendingWrite | None = None
     _event_scopes: set[tuple[str, int]] = field(default_factory=set)
     _event_ids: list[int] = field(default_factory=list)
+    # 提交边界内、活动事件落盘之后执行的收尾写入；回滚时一并丢弃。
+    _finalize_hooks: list[Any] = field(default_factory=list)
 
     @property
     def mutable(self) -> bool:
@@ -182,17 +199,15 @@ class OperationState:
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
     def record_result(self, result: Any, status_code: int = 200) -> None:
-        """登记业务结果；非 HTTP 调用方据此获得与 HTTP 相同的幂等回执。"""
+        """登记业务结果；非 HTTP 调用方据此获得与 HTTP 相同的幂等回执。
+
+        序列化推迟到回执写入时：收尾写入（活动游标等）在同一提交内补充结果，回执必须
+        记录完整结果，否则同键重放会拿到缺少收尾事实的旧响应。
+        """
         self.response_status = status_code
         self.response_media_type = "application/json"
         self.result = result
-        self.response_body = json.dumps(
-            result,
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-            default=str,
-        )
+        self.response_body = None
 
 
 @dataclass
@@ -288,6 +303,11 @@ def _detect_changes(session: Session) -> _PendingWrite:
             elif _column_changed(obj, WORKSPACE_MODEL_COLUMNS):
                 pending.fact_changed = True
                 pending.workspace_ids.add(obj.id)
+            elif _column_changed(obj, WORKSPACE_ACTIVITY_COLUMNS):
+                # Stage/scope metadata belongs to the current branch workspace.
+                # Record a workspace-scoped activity so its SSE cursor advances,
+                # but never claim a model revision for metadata-only changes.
+                pending.workspace_ids.add(obj.id)
         elif table in MODEL_FACT_TABLES:
             pending.fact_changed = True
 
@@ -351,6 +371,11 @@ def resolve_operation_workspace(
             | (RequirementBranchModel.public_id == operation.branch_ref),
         )
     ).scalar_one_or_none()
+
+
+def workspace_activity_cursor(branch_public_id: str, sequence: int) -> str:
+    """活动游标的规范形式：与读取端 hydration/feed 的游标一致。"""
+    return f"workspace:{branch_public_id}:{sequence}"
 
 
 def _workspace_cursor_id(session: Session, workspace_id: int) -> str:
@@ -420,8 +445,8 @@ def _insert_event(
             )
             operation._event_ids.append(inserted.inserted_primary_key[0])
             operation._event_scopes.add(scope_key)
-            operation.activity_cursor = (
-                f"workspace:{_workspace_cursor_id(session, workspace_id)}:{sequence}"
+            operation.activity_cursor = workspace_activity_cursor(
+                _workspace_cursor_id(session, workspace_id), sequence
             )
     elif project_ids:
         for project_id in sorted(project_ids):
@@ -532,7 +557,7 @@ def _claim_workspace_revision(
     条件更新是并发争用的唯一入口，失败方得到明确冲突而不是静默覆盖。
     """
     if operation.write_basis != WRITE_BASIS_USER:
-        return session.execute(
+        updated = session.execute(
             text(
                 "UPDATE branch_workspaces "
                 "SET model_revision = model_revision + 1 "
@@ -541,28 +566,34 @@ def _claim_workspace_revision(
             ),
             {"workspace_id": workspace_id},
         ).scalar_one()
-
-    if operation.expected_model_revision is None:
-        raise _revision_required(workspace_id)
-    updated = session.execute(
-        text(
-            "UPDATE branch_workspaces "
-            "SET model_revision = model_revision + 1 "
-            "WHERE id = :workspace_id AND model_revision = :expected "
-            "RETURNING model_revision"
-        ),
-        {
-            "workspace_id": workspace_id,
-            "expected": operation.expected_model_revision,
-        },
-    ).scalar_one_or_none()
-    if updated is None:
-        current = session.execute(
-            select(BranchWorkspaceModel.model_revision).where(
-                BranchWorkspaceModel.id == workspace_id
-            )
-        ).scalar_one()
-        raise _conflict(workspace_id, current)
+    else:
+        if operation.expected_model_revision is None:
+            raise _revision_required(workspace_id)
+        updated = session.execute(
+            text(
+                "UPDATE branch_workspaces "
+                "SET model_revision = model_revision + 1 "
+                "WHERE id = :workspace_id AND model_revision = :expected "
+                "RETURNING model_revision"
+            ),
+            {
+                "workspace_id": workspace_id,
+                "expected": operation.expected_model_revision,
+            },
+        ).scalar_one_or_none()
+        if updated is None:
+            current = session.execute(
+                select(BranchWorkspaceModel.model_revision).where(
+                    BranchWorkspaceModel.id == workspace_id
+                )
+            ).scalar_one()
+            raise _conflict(workspace_id, current)
+    # Core UPDATE 不经过 ORM 刷新；同一会话中已加载的工作区实例若不更新，
+    # 后续 ReadRef/状态序列化会读到旧修订。用提交值同步该实例，不标脏。
+    identity_key = session.identity_key(BranchWorkspaceModel, workspace_id)
+    cached = session.identity_map.get(identity_key)
+    if cached is not None:
+        set_committed_value(cached, "model_revision", updated)
     return updated
 
 
@@ -582,6 +613,30 @@ def claim_model_revision(
     operation.model_revision = _claim_workspace_revision(session, workspace_id, operation)
 
 
+def _serialize_result(operation: OperationState) -> str:
+    """把已登记的中立结果序列化成端点的公开成功模式。
+
+    动作声明了公开模式时按它渲染：同键重放返回的字段名、字段集合与首次响应一致，
+    内部标识不会进入线上响应。未声明模式的动作仍按结果原样记录。
+    """
+    model = operation.response_model
+    if model is not None:
+        return json.dumps(
+            model.model_validate(operation.result).model_dump(
+                mode="json", by_alias=True
+            ),
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+    return json.dumps(
+        operation.result,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+
+
 def _insert_receipt(session: Session, operation: OperationState) -> None:
     if operation.receipt_id is not None:
         return
@@ -589,10 +644,16 @@ def _insert_receipt(session: Session, operation: OperationState) -> None:
         return
     if not operation.operation_id or operation.request_hash is None:
         return
+    if operation.defer_commit:
+        # 响应适配层将提供权威正文并在其提交边界登记：此处登记会让同一次提交回放自己。
+        return
     body = operation.response_body
+    if body is None and operation.result is not None:
+        # 收尾写入已经补齐活动游标等事实，此处序列化才能与响应完全一致。
+        body = _serialize_result(operation)
     if body is None:
-        if operation.defer_commit or operation.in_stage_commit:
-            # HTTP 适配层稍后补上响应体；长任务阶段提交尚未产生最终结果。
+        if operation.in_stage_commit:
+            # 长任务阶段提交尚未产生最终结果。
             return
         raise ApplicationError(
             "idempotency_result_missing",
@@ -621,6 +682,8 @@ def _insert_receipt(session: Session, operation: OperationState) -> None:
             response_body=body,
             model_revision=operation.model_revision,
             activity_cursor=operation.activity_cursor,
+            resource_alias=operation.resource_alias,
+            resource_owner_user_id=operation.resource_owner_user_id,
         )
     )
     receipt_id = inserted.inserted_primary_key[0]
@@ -648,14 +711,19 @@ def finalize_operation(session: Session, operation: OperationState) -> None:
         if pending.fact_changed:
             claim_model_revision(session, operation, pending)
         _insert_event(session, operation, pending)
+    # 收尾写入与活动事件同属这一次提交：游标在此刻才可判定，回执随后登记。
+    for hook in operation._finalize_hooks:
+        hook(session, operation)
+    operation._finalize_hooks.clear()
     _insert_receipt(session, operation)
 
 
 def reset_operation_transaction_state(operation: OperationState) -> None:
-    """回滚后清理协议状态：本次事务内的修订、事件与回执都不存在。"""
+    """回滚后清理协议状态：本次事务内的修订、事件、收尾写入与回执都不存在。"""
     operation._pending = None
     operation._event_scopes.clear()
     operation._event_ids.clear()
+    operation._finalize_hooks.clear()
     operation.model_revision = None
     operation.activity_cursor = None
     operation.receipt_id = None
@@ -666,6 +734,7 @@ def complete_operation_transaction(operation: OperationState) -> None:
     operation._pending = None
     operation._event_scopes.clear()
     operation._event_ids.clear()
+    operation._finalize_hooks.clear()
 
 
 def _after_rollback(session: Session) -> None:
@@ -729,6 +798,14 @@ def require_operation_context(session) -> OperationState:
             },
         )
     return operation
+
+
+def register_finalize_hook(session, hook) -> None:
+    """登记提交边界内的收尾写入：活动事件与修订判定之后、回执登记之前执行。
+
+    收尾写入与业务写入同属一次提交，失败时一并回滚；回滚会丢弃已登记的收尾写入。
+    """
+    require_operation_context(session)._finalize_hooks.append(hook)
 
 
 def mark_model_change(
@@ -824,6 +901,15 @@ async def canonicalize_operation_scope(session, operation: OperationState) -> No
         operation.payload,
         operation.expected_model_revision,
     )
+
+
+def record_operation_result(session, result, *, status: int = 200) -> None:
+    """非 HTTP 入口登记对外结果：回执按动作声明的响应模型序列化，供另一入口重放。"""
+    operation = session.info.get("operation")
+    if operation is None:
+        return
+    operation.result = result
+    operation.response_status = status
 
 
 async def find_receipt(session, operation: OperationState) -> OperationReceiptModel | None:
@@ -973,8 +1059,73 @@ def register_action_authorizer(operation_id: str, authorizer) -> None:
 _LIFECYCLE_ACTIONS = {"branch.rename", "branch.delete"}
 
 
-async def apply_action_authorization(session, operation_id, target, actor_user_id) -> None:
+async def recover_lifecycle_identity(session, operation, target):
+    """对象已消失时，从原回执恢复规范身份与归属事实，再进入当前授权。
+
+    只恢复身份，不恢复"旧允许结论"；授权仍按当前角色与规则重新判定。
+    目标本身不可变，恢复后返回替换了身份事实的新目标。
+    """
+    if target.branch_exists:
+        return target
+    receipt = None
+    if operation.idempotency_key is not None:
+        if target.branch_public_id is not None:
+            receipt = await find_receipt(session, operation)
+        else:
+            receipts = (
+                await session.scalars(
+                    select(OperationReceiptModel)
+                    .where(
+                        OperationReceiptModel.operation_id == operation.operation_id,
+                        OperationReceiptModel.idempotency_key == operation.idempotency_key,
+                        OperationReceiptModel.actor_user_id == operation.actor_user_id,
+                        OperationReceiptModel.resource_alias == target.identity_alias,
+                        OperationReceiptModel.resource_scope.startswith(
+                            f"project={target.project_public_id};branch=", autoescape=True
+                        ),
+                    )
+                    .limit(2)
+                )
+            ).all()
+            if len(receipts) > 1:
+                raise conflict_from_replay(operation.operation_id)
+            receipt = receipts[0] if receipts else None
+    if receipt is None:
+        raise ApplicationError(
+            "branch_not_found",
+            404,
+            detail=(
+                f"Branch '{target.identity_alias}' not found in project "
+                f"{target.project_db_id}"
+            ),
+        )
+    target = replace(
+        target,
+        branch_public_id=_scope_branch(receipt.resource_scope),
+        owner_user_id=receipt.resource_owner_user_id,
+    )
+    operation.resource_scope = receipt.resource_scope
+    operation.scope_resolved = True
+    operation.request_hash = compute_request_hash(
+        operation.operation_id,
+        receipt.resource_scope,
+        operation.payload,
+        operation.expected_model_revision,
+    )
+    return target
+
+
+def _scope_branch(scope: str) -> str | None:
+    for part in scope.split(";"):
+        if part.startswith("branch="):
+            return part.split("=", 1)[1] or None
+    return None
+
+
+async def apply_action_authorization(session, operation_id, target, actor_user_id, operation) -> None:
     """在回放之前执行已注册的当前授权；未注册的动作保持原授权路径。"""
+    if operation_id in _LIFECYCLE_ACTIONS:
+        target = await recover_lifecycle_identity(session, operation, target)
     authorizer = _ACTION_AUTHORIZERS.get(operation_id)
     if authorizer is None and operation_id in _LIFECYCLE_ACTIONS:
         # 版本模块导入时注册其现行权限规则，确保非 HTTP 入口与 HTTP 使用同一实现。
@@ -982,7 +1133,10 @@ async def apply_action_authorization(session, operation_id, target, actor_user_i
 
         authorizer = _ACTION_AUTHORIZERS.get(operation_id)
     if authorizer is not None:
-        await authorizer(session, target, actor_user_id)
+        await authorizer(session, target, actor_user_id, operation)
+
+
+_DELEGATION_UNSET = object()
 
 
 async def prepare_application_operation(
@@ -997,40 +1151,37 @@ async def prepare_application_operation(
     expected_model_revision: int | None = None,
     idempotency_key: str | None = None,
     write_basis: str = WRITE_BASIS_USER,
-    resource_scope: str | None = None,
+    delegation: Any = _DELEGATION_UNSET,
 ) -> OperationState:
     """非 HTTP 入口登记业务动作。
 
-    用户动作必须使用已登记的动作码：资源范围、业务载荷与当前权限由共同合同解析，
+    必须使用已登记的动作码：资源范围、业务载荷、写入依据与当前权限由共同合同解析，
     与 HTTP 入口得到相同摘要；命中成功回执时在执行业务之前返回原结果。
-    初始化/系统写入必须显式声明依据，可提供稳定的 ``resource_scope``。
+    纯系统写入使用 ``system_operation``，不经本入口。
     """
     from backend.application.actions import ACTIONS, unsupported_action
 
-    if write_basis != WRITE_BASIS_USER:
-        scope = resource_scope or ""
-        operation = OperationState(
-            method="POST",
-            path=action,
-            operation_id=action,
-            resource_scope=scope,
-            scope_resolved=True,
-            payload=dict(payload or {}),
-            idempotency_key=idempotency_key,
-            expected_model_revision=expected_model_revision,
-            actor_user_id=actor_user_id,
-            branch_ref=branch_ref,
-            scope_project_id=project_public_id,
-            write_basis=write_basis,
-        )
-        operation.request_hash = compute_request_hash(
-            action, scope, operation.payload, expected_model_revision
-        )
-        return attach_operation(session, operation)
+    if delegation is not _DELEGATION_UNSET:
+        # MCP callers pass their current OAuth delegation explicitly; action
+        # resolution, target recovery and authorization must all use it.
+        session.info["delegation_scope"] = delegation
 
     spec = ACTIONS.get(action)
     if spec is None:
         raise unsupported_action(action)
+    # 写入依据由动作声明决定；调用方不能把用户动作声明为系统/初始化，也不能反过来降级。
+    if write_basis not in (spec.write_basis, WRITE_BASIS_USER):
+        raise ApplicationError(
+            "write_basis_mismatch",
+            400,
+            detail={
+                "code": "write_basis_mismatch",
+                "action": action,
+                "declared": spec.write_basis,
+                "requested": write_basis,
+            },
+        )
+    write_basis = spec.write_basis
     if actor_user_id is None:
         raise ApplicationError("authentication_required", 401)
 
@@ -1042,11 +1193,11 @@ async def prepare_application_operation(
         "path": path_params,
         "query": {"branch": branch_ref} if branch_ref else {},
         "body": dict(payload or {}),
+        "actor_user_id": actor_user_id,
+        "idempotency_key": idempotency_key,
     }
     inputs["payload"] = spec.business_payload(inputs)
     target = await spec.resolve(session, actor_user_id, inputs)
-    # 回放之前完成当前动作授权，与 HTTP 入口调用同一份实现。
-    await apply_action_authorization(session, spec.operation_id, target, actor_user_id)
 
     operation = OperationState(
         method="POST",
@@ -1062,12 +1213,19 @@ async def prepare_application_operation(
         scope_project_id=target.project_public_id,
         target_workspace_id=target.workspace_id,
         write_basis=write_basis,
+        response_model=spec.response_model,
     )
     operation.request_hash = compute_request_hash(
         spec.operation_id,
         target.resource_scope,
         operation.payload,
         expected_model_revision,
+    )
+    operation.resource_alias = target.identity_alias
+    operation.resource_owner_user_id = target.owner_user_id
+    # 回放之前完成当前动作授权，与 HTTP 入口调用同一份实现。
+    await apply_action_authorization(
+        session, spec.operation_id, target, actor_user_id, operation
     )
     attach_operation(session, operation)
     if idempotency_key is not None:

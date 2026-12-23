@@ -38,7 +38,10 @@ async def project(session_factory):
         )
         session.add(item)
         await session.flush()
-        branch = RequirementBranchModel(project_id=item.id, name="main")
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=item.id, user_id=item.owner_user_id, role="owner", status="active"))
+        await session.flush()
+        branch = RequirementBranchModel(project_id=item.id, responsible_user_id=1, name="main")
         session.add(branch)
         await session.flush()
         workspace = BranchWorkspaceModel(project_id=item.id, branch_id=branch.id)
@@ -314,7 +317,7 @@ async def test_generation_uses_and_persists_the_selected_branch(session_factory,
         main_workspace = await session.scalar(select(BranchWorkspaceModel).where(
             BranchWorkspaceModel.branch_id == main_branch.id,
         ))
-        test_branch = RequirementBranchModel(project_id=project, name="test")
+        test_branch = RequirementBranchModel(project_id=project, responsible_user_id=1, name="test")
         session.add(test_branch)
         await session.flush()
         test_workspace = BranchWorkspaceModel(project_id=project, branch_id=test_branch.id)

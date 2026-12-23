@@ -83,7 +83,10 @@ async def test_domain_rule_required_detected_when_flows_exist(db_session):
     project = ProjectModel(owner_user_id=1, name="P6 Test", user_requirements="Reqs")
     db_session.add(project)
     await db_session.flush()
-    branch = RequirementBranchModel(project_id=project.id, name="test-quality")
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    db_session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+    await db_session.flush()
+    branch = RequirementBranchModel(project_id=project.id, responsible_user_id=1, name="test-quality")
     db_session.add(branch)
     await db_session.flush()
     workspace = BranchWorkspaceModel(project_id=project.id, branch_id=branch.id,
@@ -111,7 +114,10 @@ async def test_rule_quality_checks_and_flow_rule_usage(db_session):
     project = ProjectModel(owner_user_id=1, name="P6 Test", user_requirements="Reqs")
     db_session.add(project)
     await db_session.flush()
-    branch = RequirementBranchModel(project_id=project.id, name="test-quality")
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    db_session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+    await db_session.flush()
+    branch = RequirementBranchModel(project_id=project.id, responsible_user_id=1, name="test-quality")
     db_session.add(branch)
     await db_session.flush()
     workspace = BranchWorkspaceModel(project_id=project.id, branch_id=branch.id,
@@ -177,7 +183,10 @@ async def test_branch_explanation_issues_on_confirmed_flow(db_session):
     project = ProjectModel(owner_user_id=1, name="P6 Test", user_requirements="Reqs")
     db_session.add(project)
     await db_session.flush()
-    branch = RequirementBranchModel(project_id=project.id, name="test-quality")
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    db_session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+    await db_session.flush()
+    branch = RequirementBranchModel(project_id=project.id, responsible_user_id=1, name="test-quality")
     db_session.add(branch)
     await db_session.flush()
     workspace = BranchWorkspaceModel(project_id=project.id, branch_id=branch.id,
@@ -239,7 +248,10 @@ async def test_business_object_without_attributes_is_info_and_non_blocking(db_se
     project = ProjectModel(owner_user_id=1, name="P6 Test", user_requirements="Reqs")
     db_session.add(project)
     await db_session.flush()
-    branch = RequirementBranchModel(project_id=project.id, name="test-quality")
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    db_session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+    await db_session.flush()
+    branch = RequirementBranchModel(project_id=project.id, responsible_user_id=1, name="test-quality")
     db_session.add(branch)
     await db_session.flush()
     workspace = BranchWorkspaceModel(project_id=project.id, branch_id=branch.id,
@@ -274,7 +286,10 @@ async def test_transition_explained_by_applies_to_rule_avoids_branch_issue(db_se
     project = ProjectModel(owner_user_id=1, name="P6 Branch Test", user_requirements="Reqs")
     db_session.add(project)
     await db_session.flush()
-    branch = RequirementBranchModel(project_id=project.id, name="test-quality")
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    db_session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+    await db_session.flush()
+    branch = RequirementBranchModel(project_id=project.id, responsible_user_id=1, name="test-quality")
     db_session.add(branch)
     await db_session.flush()
     workspace = BranchWorkspaceModel(project_id=project.id, branch_id=branch.id,
@@ -358,7 +373,10 @@ async def test_rule_source_link_does_not_trigger_flow_unconfirmed_rule(db_sessio
     project = ProjectModel(owner_user_id=1, name="P6 Source Link Test", user_requirements="Reqs")
     db_session.add(project)
     await db_session.flush()
-    branch = RequirementBranchModel(project_id=project.id, name="test-quality")
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    db_session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+    await db_session.flush()
+    branch = RequirementBranchModel(project_id=project.id, responsible_user_id=1, name="test-quality")
     db_session.add(branch)
     await db_session.flush()
     workspace = BranchWorkspaceModel(project_id=project.id, branch_id=branch.id,
@@ -414,6 +432,9 @@ async def test_workspace_isolation_empty_branch_returns_zero_items(db_session):
     """Verify that querying an empty branch workspace does not fall back to main workspace."""
     project = ProjectModel(owner_user_id=1, name="P6 Isolation Test", user_requirements="Reqs")
     db_session.add(project)
+    await db_session.flush()
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    db_session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
     await db_session.flush()
 
     main_flow = FlowModel(
@@ -471,9 +492,12 @@ async def test_business_object_and_scope_workspace_isolation(db_session):
     project = ProjectModel(owner_user_id=1, name="BO Scope Isolation Project", user_requirements="Reqs")
     db_session.add(project)
     await db_session.flush()
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    db_session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+    await db_session.flush()
 
     branch = RequirementBranchModel(
-        project_id=project.id,
+        project_id=project.id, responsible_user_id=1,
         name="feature-branch",
     )
     db_session.add(branch)

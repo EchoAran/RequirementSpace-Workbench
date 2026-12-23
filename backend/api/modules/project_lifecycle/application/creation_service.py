@@ -1,5 +1,6 @@
 import asyncio
 import re
+from dataclasses import dataclass
 from uuid import uuid4
 
 from sqlalchemy import delete, insert
@@ -18,10 +19,18 @@ from backend.core.generators.features_generator import (
     FeaturesGenerator,
     FeaturesGeneratorInput,
 )
+from backend.application.errors import ApplicationError
 from backend.database.model import ConfirmationStatus
 from backend.schemas import ActorNode
 
 _feature_number_pattern = re.compile(r"^F\d{3}(?:-\d{3})*$")
+
+
+@dataclass(frozen=True)
+class ProjectCreationDraftAccess:
+    project_id: int | None
+    owner_user_id: int
+
 
 def _get_parent_feature_number(feature_number: str) -> str | None:
     if "-" not in feature_number:
@@ -260,6 +269,78 @@ class ProjectCreationService:
 
         return response_payload
 
+    async def resolve_draft_access_for_user(
+        self,
+        draft_id: str,
+        *,
+        user_id: int,
+        session,
+        delegation=None,
+    ) -> ProjectCreationDraftAccess:
+        """Authorize draft ownership/project editor access."""
+        from sqlalchemy import select
+
+        from backend.api.modules.decision_workflow.public import GenerativeDraftStore
+        from backend.application.access import (
+            ensure_project_role,
+            require_project_member,
+        )
+        from backend.database.model import ProjectModel
+
+        record = await GenerativeDraftStore.get_record(draft_id, session)
+        if record is None:
+            raise ApplicationError("draft_not_found", 404)
+        project_id = None
+        if record.project_id is not None:
+            project_public_id = await session.scalar(
+                select(ProjectModel.public_id).where(
+                    ProjectModel.id == record.project_id
+                )
+            )
+            if project_public_id is None:
+                raise ApplicationError("draft_not_found", 404)
+            if delegation is None:
+                access = await require_project_member(
+                    session, project_public_id, user_id
+                )
+            else:
+                access = await require_project_member(
+                    session,
+                    project_public_id,
+                    user_id,
+                    delegation=delegation,
+                )
+            ensure_project_role(access, ["editor"])
+            project_id = record.project_id
+        elif record.owner_user_id != user_id:
+            raise ApplicationError("draft_not_found", 404)
+        return ProjectCreationDraftAccess(
+            project_id=project_id,
+            owner_user_id=record.owner_user_id,
+        )
+
+    async def regenerate_draft_for_user(
+        self,
+        draft_id: str,
+        *,
+        user_id: int,
+        user_feedback: str | None,
+        session,
+        delegation=None,
+    ) -> dict:
+        access = await self.resolve_draft_access_for_user(
+            draft_id,
+            user_id=user_id,
+            session=session,
+            delegation=delegation,
+        )
+        return await self.regenerate_draft(
+            draft_id=draft_id,
+            owner_user_id=access.owner_user_id,
+            user_feedback=user_feedback,
+            session=session,
+        )
+
     async def regenerate_draft(
             self,
             draft_id: str,
@@ -267,6 +348,11 @@ class ProjectCreationService:
             user_feedback: str | None,
             session,
     ) -> dict:
+        from backend.api.modules.project_lifecycle.application.creation_claim import (
+            require_open_draft,
+        )
+
+        await require_open_draft(session, draft_id, owner_user_id)
         draft = await self._get_draft(draft_id, owner_user_id, session)
         knowledge_workspace_id = draft.get("knowledge_workspace_id")
 
@@ -331,37 +417,73 @@ class ProjectCreationService:
     async def confirm_draft(
         self,
         draft_id: str,
-        owner_user_id: int,
         session,
     ) -> dict:
-        draft = await self._get_draft(draft_id, owner_user_id, session)
+        """接受创建前草稿：初始化项目并把生成内容写入新的可编辑分支。
 
-        project = await self._persist_project_creation_draft(
-            draft=draft,
-            owner_user_id=owner_user_id,
-            session=session,
+        草稿解析由原子认领约束：同一草稿最多落地一组资源，等价请求收敛到同一结果；
+        终态保留在草稿行上，重复确认可判定，不再删除草稿。
+        """
+        from backend.api.modules.project_lifecycle.application.creation_claim import (
+            RESOLUTION_ACCEPTED,
+            claim_creation_draft,
+            creation_resolution_hook,
+            load_draft_payload,
+            save_draft_payload,
         )
+        from backend.api.modules.project_lifecycle.application.provision_service import (
+            ProjectProvisionService,
+            ProvisionProjectCommand,
+            provision_actor,
+            provision_result_payload,
+        )
+        from backend.application.operations import register_finalize_hook
 
-        # Confirm & bind workspace documents/chunks to the new project
-        workspace_public_id = draft.get("knowledge_workspace_id")
-        if workspace_public_id:
-            from backend.services.knowledge.workspace import KnowledgeWorkspaceService
-            await KnowledgeWorkspaceService.bind_workspace_to_project(
-                session=session,
-                workspace_public_id=workspace_public_id,
-                project_id=project.id,
-                owner_user_id=owner_user_id,
-            )
+        owner_user_id = provision_actor(session)
+        resolution = await claim_creation_draft(
+            session,
+            draft_id,
+            owner_user_id,
+            kind=RESOLUTION_ACCEPTED,
+            kind_conflict_code="draft_already_deferred",
+        )
+        if resolution is not None:
+            return dict(resolution.result)
 
-        from backend.api.modules.decision_workflow.public import GenerativeDraftStore
-        await GenerativeDraftStore.delete_draft(draft_id, owner_user_id, session)
+        draft = await load_draft_payload(session, draft_id, owner_user_id)
+        project_preview = draft["project_preview"]
+        knowledge_workspace_id = draft.get("knowledge_workspace_id")
 
-        return {
-            "project_id": project.public_id,
-            "project_name": project.name,
-            "project_description": project.description,
-            "message": "project_created",
-        }
+        provisioned = await ProjectProvisionService().provision(
+            ProvisionProjectCommand(
+                name=project_preview["project_name"],
+                description=project_preview["project_description"],
+                initial_intent=draft["user_requirements"],
+                knowledge_refs=(
+                    (knowledge_workspace_id,) if knowledge_workspace_id else ()
+                ),
+                initial_payload={
+                    "actors": draft.get("actors", []),
+                    "features": draft.get("features", []),
+                },
+            ),
+            session,
+        )
+        result = provision_result_payload(provisioned)
+        draft["status"] = "resolved"
+        draft["resolved_project_id"] = provisioned.project_public_id
+        await save_draft_payload(session, draft_id, owner_user_id, draft)
+        register_finalize_hook(
+            session,
+            creation_resolution_hook(
+                draft_id,
+                owner_user_id,
+                kind=RESOLUTION_ACCEPTED,
+                subject_id=None,
+                result=result,
+            ),
+        )
+        return result
 
     async def discard_draft(
         self,
@@ -370,7 +492,13 @@ class ProjectCreationService:
         session: AsyncSession | None = None,
     ) -> dict:
         from backend.api.modules.decision_workflow.public import GenerativeDraftStore
+        from backend.api.modules.project_lifecycle.application.creation_claim import (
+            require_unresolved_draft,
+        )
+
+        # 已确认建项的草稿保留终态，不能再被丢弃。
         if session is not None:
+            await require_unresolved_draft(session, draft_id, owner_user_id)
             await GenerativeDraftStore.discard_draft(session, draft_id, owner_user_id)
         else:
             await GenerativeDraftStore.discard_draft_locally(draft_id, owner_user_id)
@@ -511,153 +639,80 @@ class ProjectCreationService:
 
         return value or None
 
-    async def _persist_project_creation_draft(
+    async def apply_creation_payload_to_workspace(
         self,
-        draft: dict,
-        owner_user_id: int,
+        *,
+        payload: dict,
+        project,
+        workspace_id: int,
         session,
-    ):
-        from backend.database.model import (
-            ProjectModel,
+    ) -> None:
+        """把创建前候选的生成内容写入指定工作区；项目元数据由初始化输入决定。
+
+        生成内容编译成同一组类型化操作：参与者与功能树一次提交，功能按编号引用本批
+        参与者，父子关系由组内临时引用解析。领域写入规则、审计与修订归属不变。
+        """
+        from backend.api.modules.requirements_core.public import (
+            apply_requirement_operations,
+            generation_payload_operations,
         )
 
-        project_preview = draft["project_preview"]
-
-        project = ProjectModel(
-            name=project_preview["project_name"],
-            description=project_preview["project_description"],
-            user_requirements=draft["user_requirements"],
-            owner_user_id=owner_user_id,
+        await apply_requirement_operations(
+            session,
+            project_id=project.id,
+            workspace_id=workspace_id,
+            operations=generation_payload_operations(payload),
+            confirmation_status=ConfirmationStatus.AI_ASSUMPTION.value,
         )
 
-        session.add(project)
-        await session.flush()
-        from backend.api.modules.version_control.public import (
-            create_initial_workspace,
-            finalize_initial_commit,
-        )
-        branch, workspace = await session.run_sync(
-            lambda sync_session: create_initial_workspace(sync_session, project)
-        )
-        await self._apply_project_creation_draft_to_project(
-            project=project,
-            draft=draft,
-            session=session,
-            replace_existing=False,
-            workspace_id=workspace.id,
-        )
-        await session.run_sync(
-            lambda sync_session: finalize_initial_commit(
-                sync_session,
-                project,
-                branch,
-                workspace,
-            )
-        )
-        return project
-
-    async def _apply_project_creation_draft_to_existing_project(
+    async def apply_creation_payload_to_existing_project(
         self,
+        *,
         project_id: int,
-        draft: dict,
+        payload: dict,
+        workspace_id: int,
         session,
     ):
+        """把创建型候选替换进已有项目的显式工作区。
+
+        目标分支与基础修订由命令提供；调用方必须已经按当前修订完成 CAS，这里不再自行
+        选择默认工作区。替换范围限定该工作区自己的模型事实：项目元数据、其他分支与
+        项目级派生物都不在本次写入范围内。
+        """
         from backend.database.model import ProjectModel
 
         project = await session.get(ProjectModel, project_id)
         if project is None:
             raise ValueError("project_not_found")
 
-        from sqlalchemy import select
-
-        from backend.database.model import BranchWorkspaceModel, RequirementBranchModel
-        workspace_result = await session.execute(
-            select(BranchWorkspaceModel)
-            .join(RequirementBranchModel, RequirementBranchModel.id == BranchWorkspaceModel.branch_id)
-            .where(
-                BranchWorkspaceModel.project_id == project_id,
-                RequirementBranchModel.is_default.is_(True),
-            )
-        )
-        workspace = workspace_result.scalar_one_or_none()
-        if workspace is None:
-            raise ValueError("project_workspace_not_found")
-
-        await self._apply_project_creation_draft_to_project(
+        await self._clear_workspace_graph(project.id, workspace_id, session)
+        await self.apply_creation_payload_to_workspace(
+            payload=payload,
             project=project,
-            draft=draft,
+            workspace_id=workspace_id,
             session=session,
-            replace_existing=True,
-            workspace_id=workspace.id,
         )
-        workspace.user_requirements = project.user_requirements or ""
         return project
 
-    async def _apply_project_creation_draft_to_project(
-        self,
-        project,
-        draft: dict,
-        session,
-        replace_existing: bool,
-        workspace_id: int,
-    ) -> None:
-        project_preview = draft["project_preview"]
-        project.name = project_preview["project_name"]
-        project.description = project_preview["project_description"]
-        project.user_requirements = draft["user_requirements"]
-        await session.flush()
-
-        if replace_existing:
-            await self._clear_existing_project_graph(project.id, workspace_id, session)
-
-        actor_number_to_model = await self._add_draft_actors(
-            project.id,
-            workspace_id,
-            draft["actors"],
-            session,
-        )
-        feature_number_to_model = await self._add_draft_features(
-            project.id,
-            workspace_id,
-            draft["features"],
-            session,
-        )
-        await self._add_draft_feature_actor_links(
-            draft["features"],
-            actor_number_to_model,
-            feature_number_to_model,
-            session,
-        )
-        await self._add_draft_feature_relations(
-            draft["features"],
-            feature_number_to_model,
-            session,
-        )
-
     @staticmethod
-    async def _clear_existing_project_graph(
+    async def _clear_workspace_graph(
         project_id: int,
         workspace_id: int,
         session,
     ) -> None:
+        """只清理显式目标工作区自己的模型事实。
+
+        项目级派生物（原型、其他分支的 Gherkin）不属于本次替换范围：它们由各自
+        分支的来源事实派生，随目标分支之外的数据保持原样。
+        """
         from backend.database.model import (
             ActorModel,
             BusinessObjectModel,
             FeatureModel,
             FlowModel,
-            GherkinSpecModel,
-            PrototypePreviewModel,
             ScenarioModel,
         )
 
-        await session.execute(
-            delete(PrototypePreviewModel).where(
-                PrototypePreviewModel.project_id == project_id
-            )
-        )
-        await session.execute(
-            delete(GherkinSpecModel).where(GherkinSpecModel.project_id == project_id)
-        )
         for model in (
             FlowModel,
             BusinessObjectModel,
@@ -671,101 +726,4 @@ class ProjectCreationService:
                     model.workspace_id == workspace_id,
                 )
             )
-        await session.flush()
-
-    @staticmethod
-    async def _add_draft_actors(
-        project_id: int,
-        workspace_id: int,
-        actors: list[dict],
-        session,
-    ) -> dict:
-        from backend.database.model import ActorModel
-
-        actor_number_to_model = {}
-        for actor in actors:
-            model = ActorModel(
-                project_id=project_id,
-                workspace_id=workspace_id,
-                name=actor["actor_name"],
-                description=actor["actor_description"],
-                confirmation_status=ConfirmationStatus.AI_ASSUMPTION.value,
-            )
-            session.add(model)
-            actor_number_to_model[actor["actor_number"]] = model
-
-        await session.flush()
-        return actor_number_to_model
-
-    @staticmethod
-    async def _add_draft_features(
-        project_id: int,
-        workspace_id: int,
-        features: list[dict],
-        session,
-    ) -> dict:
-        from backend.database.model import FeatureModel
-
-        feature_number_to_model = {}
-        for feature in features:
-            model = FeatureModel(
-                project_id=project_id,
-                workspace_id=workspace_id,
-                name=feature["feature_name"],
-                description=feature["feature_description"],
-                confirmation_status=ConfirmationStatus.AI_ASSUMPTION.value,
-            )
-            session.add(model)
-            feature_number_to_model[feature["feature_number"]] = model
-
-        await session.flush()
-        return feature_number_to_model
-
-    @staticmethod
-    async def _add_draft_feature_actor_links(
-        features: list[dict],
-        actor_number_to_model: dict,
-        feature_number_to_model: dict,
-        session,
-    ) -> None:
-        from backend.database.model import feature_actor_table
-
-        feature_actor_rows = []
-        for feature in features:
-            feature_model = feature_number_to_model[feature["feature_number"]]
-            for actor_number in feature.get("actor_numbers", []):
-                actor_model = actor_number_to_model[actor_number]
-                feature_actor_rows.append(
-                    {
-                        "feature_id": feature_model.id,
-                        "actor_id": actor_model.id,
-                    }
-                )
-
-        if feature_actor_rows:
-            await session.execute(insert(feature_actor_table), feature_actor_rows)
-
-    @staticmethod
-    async def _add_draft_feature_relations(
-        features: list[dict],
-        feature_number_to_model: dict,
-        session,
-    ) -> None:
-        from backend.database.model import FeatureRelationModel
-
-        for feature in features:
-            feature_number = feature["feature_number"]
-            parent_number = _get_parent_feature_number(feature_number)
-            if parent_number is None:
-                continue
-
-            session.add(
-                FeatureRelationModel(
-                    workspace_id=next(iter(feature_number_to_model.values())).workspace_id,
-                    parent_feature_id=feature_number_to_model[parent_number].id,
-                    child_feature_id=feature_number_to_model[feature_number].id,
-                    position=_get_feature_position(feature_number),
-                )
-            )
-
         await session.flush()

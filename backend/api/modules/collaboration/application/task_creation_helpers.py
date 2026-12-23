@@ -1,16 +1,191 @@
+from typing import Any
+
 import sqlalchemy as sa
 
 from backend.application.errors import ApplicationError
 from backend.database.model import (
     BusinessObjectModel,
+    BranchWorkspaceModel,
     ChoiceModel,
     CollaborationTaskModel,
     ConfirmationStatus,
     FeatureModel,
     FlowModel,
     NotificationModel,
+    RequirementBranchModel,
     ScenarioModel,
 )
+
+
+def task_node_refs(task) -> list[tuple[str, int]]:
+    """任务实际改写的节点：单任务看 target，批量任务看 targets。"""
+    if task.target_type and task.target_id:
+        try:
+            return [(task.target_type, int(task.target_id))]
+        except (TypeError, ValueError):
+            return []
+    targets = task.targets if isinstance(task.targets, list) else []
+    refs: list[tuple[str, int]] = []
+    for item in targets:
+        if not isinstance(item, dict):
+            return []
+        kind = item.get("node_kind")
+        node_id = item.get("node_id")
+        if kind is None or node_id is None:
+            return []
+        refs.append((str(kind), int(node_id)))
+    return refs
+
+
+def _command_payload(model, payload) -> dict[str, Any]:
+    """把请求体转成该命令合同的规范化业务字段（snake_case、丢弃被忽略字段）。"""
+    from pydantic import ValidationError
+
+    if not isinstance(payload, dict):
+        return {}
+    try:
+        return model.model_validate(payload).model_dump(mode="json")
+    except ValidationError:
+        # 不合合同的载荷由命令自身报校验错误；这里不做猜测，保留原始内容。
+        return dict(payload)
+
+
+def normalize_task_create_payload(payload) -> dict[str, Any]:
+    from backend.api.modules.collaboration.schemas.tasks import TaskCreateRequest
+
+    return _command_payload(TaskCreateRequest, payload)
+
+
+def normalize_batch_task_create_payload(payload) -> dict[str, Any]:
+    from backend.api.modules.collaboration.schemas.tasks import (
+        BatchTaskCreateRequest,
+    )
+
+    return _command_payload(BatchTaskCreateRequest, payload)
+
+
+def normalize_task_decision_payload(payload) -> dict[str, Any]:
+    from backend.api.modules.collaboration.schemas.tasks import TaskDecisionRequest
+
+    return _command_payload(TaskDecisionRequest, payload)
+
+
+def confirm_task_targets(payload, *, batch: bool) -> list[tuple[str, int]]:
+    """按各自命令合同取确认任务目标。
+
+    单条命令只认 ``nodeKind/nodeId``，批量命令只认 ``targets``：请求里多带的、被该 DTO
+    忽略的字段不得影响执行、修订或回执范围。载荷无法通过该命令合同时返回空，由命令
+    自身给出校验错误。
+    """
+    from pydantic import ValidationError
+
+    from backend.api.modules.collaboration.schemas.tasks import (
+        BatchTaskCreateRequest,
+        TaskCreateRequest,
+    )
+
+    if not isinstance(payload, dict):
+        return []
+    try:
+        if batch:
+            request = BatchTaskCreateRequest.model_validate(payload)
+            return [(target.node_kind, target.node_id) for target in request.targets]
+        request = TaskCreateRequest.model_validate(payload)
+        return [(request.node_kind, request.node_id)]
+    except ValidationError:
+        return []
+
+
+async def resolve_node_workspace(
+    session,
+    refs: list[tuple[str, int]],
+    *,
+    strict: bool = True,
+) -> tuple[int | None, str | None]:
+    """把节点引用归一为唯一工作区；多工作区按既定合同报歧义，不按路径猜分支。
+
+    返回 ``(workspace_id, branch_public_id)``；任一节点无法解析时返回 ``(None, None)``，
+    由调用方决定是否退化为项目范围。``strict=False`` 供只读映射使用：跨工作区任务
+    不报错，只返回无法归一。
+    """
+    from backend.api.modules.optimistic_lock.public import KIND_TO_MODEL
+
+    if not refs:
+        return None, None
+    workspace_ids: set[int] = set()
+    for kind, node_id in refs:
+        model_cls = KIND_TO_MODEL.get(kind.lower())
+        if model_cls is None:
+            return None, None
+        node = await session.get(model_cls, node_id)
+        workspace_id = getattr(node, "workspace_id", None)
+        if workspace_id is None:
+            return None, None
+        workspace_ids.add(workspace_id)
+    if len(workspace_ids) > 1:
+        if not strict:
+            return None, None
+        raise ApplicationError(
+            "model_revision_scope_ambiguous",
+            409,
+            detail={
+                "code": "model_revision_scope_ambiguous",
+                "workspace_ids": sorted(workspace_ids),
+            },
+        )
+    workspace_id = workspace_ids.pop()
+    branch_public_id = await session.scalar(
+        sa.select(RequirementBranchModel.public_id)
+        .join(
+            BranchWorkspaceModel,
+            BranchWorkspaceModel.branch_id == RequirementBranchModel.id,
+        )
+        .where(BranchWorkspaceModel.id == workspace_id)
+    )
+    return workspace_id, branch_public_id
+
+
+async def resolve_task_workspace(
+    session,
+    task,
+    *,
+    strict: bool = True,
+) -> tuple[int | None, str | None]:
+    """任务的实际工作区：节点任务看节点，冲突/评审任务看 payload 记录的工作区。
+
+    返回 ``(workspace_id, branch_public_id)``；两处都无法确定时返回 ``(None, None)``，
+    调用方不得退化为默认分支。
+    """
+    workspace_id, branch_public_id = await resolve_node_workspace(
+        session,
+        task_node_refs(task),
+        strict=strict,
+    )
+    if workspace_id is not None:
+        return workspace_id, branch_public_id
+
+    payload = task.payload if isinstance(task.payload, dict) else {}
+    recorded = payload.get("workspace_id")
+    if recorded is None:
+        return None, None
+    try:
+        workspace_id = int(recorded)
+    except (TypeError, ValueError):
+        return None, None
+    workspace = await session.get(BranchWorkspaceModel, workspace_id)
+    if workspace is None:
+        return None, None
+    branch_public_id = await session.scalar(
+        sa.select(RequirementBranchModel.public_id)
+        .join(
+            BranchWorkspaceModel,
+            BranchWorkspaceModel.branch_id == RequirementBranchModel.id,
+        )
+        .where(BranchWorkspaceModel.id == workspace_id)
+    )
+    if branch_public_id is None:
+        return None, None
+    return workspace_id, branch_public_id
 
 
 def validate_task_creator(member, detail: str) -> None:
@@ -125,6 +300,76 @@ def mark_needs_confirmation(node) -> str:
     return old_status
 
 
+async def confirmation_identity(session, node) -> dict:
+    """任务/绑定使用的稳定身份：工作区、逻辑 UUID、内容指纹及基础修订。"""
+    from .confirmation_fingerprint import (
+        build_fingerprint,
+        ensure_node_workspace,
+    )
+
+    kind = _confirmation_kind(node)
+    workspace_id = await ensure_node_workspace(session, kind, node)
+    workspace = (
+        await session.get(BranchWorkspaceModel, workspace_id)
+        if workspace_id is not None
+        else None
+    )
+    branch = (
+        await session.get(RequirementBranchModel, workspace.branch_id)
+        if workspace is not None
+        else None
+    )
+    if workspace_id is not None and (workspace is None or branch is None):
+        raise ApplicationError(
+            "confirmation_target_without_workspace",
+            409,
+            detail="Target workspace/branch no longer exists.",
+        )
+    if branch is not None and (branch.name == "main" or branch.is_protected):
+        raise ApplicationError(
+            "confirmation_requires_working_branch",
+            409,
+            detail={
+                "code": "confirmation_requires_working_branch",
+                "branch": branch.public_id,
+                "branch_name": branch.name,
+                "message": "Create or select a working branch before confirming.",
+            },
+        )
+    projection, content_hash = await build_fingerprint(session, kind, node)
+    return {
+        "workspace_id": workspace_id,
+        "branch_public_id": branch.public_id if branch else None,
+        "target_logical_uuid": node.logical_uuid,
+        "model_revision": workspace.model_revision if workspace else None,
+        "content_snapshot": projection,
+        "content_hash": content_hash,
+    }
+
+
+def _confirmation_kind(node) -> str:
+    mapping = {
+        "ActorModel": "actor",
+        "FeatureModel": "feature",
+        "ScopeModel": "scope",
+        "ScenarioModel": "scenario",
+        "ScenarioAcceptanceCriterionModel": "acceptance_criterion",
+        "BusinessObjectModel": "business_object",
+        "BusinessObjectAttributeModel": "business_object_attribute",
+        "FlowModel": "flow",
+        "FlowStepModel": "flow_step",
+    }
+    kind = mapping.get(type(node).__name__)
+    if kind is None:
+        raise ApplicationError(
+            "confirmation_target_unsupported",
+            400,
+            detail=f"Unsupported confirmation target: {type(node).__name__}",
+        )
+    return kind
+
+
+
 def add_assignment_notification(
     session,
     *,
@@ -197,11 +442,17 @@ def build_single_confirmation_task(
     description: str | None,
     priority: str,
     due_at,
-    snapshot_result: dict,
+    identity: dict,
+    public_ref: str,
 ) -> CollaborationTaskModel:
     return CollaborationTaskModel(
         project_id=project_id,
         task_type="confirm_node",
+        public_ref=public_ref,
+        workspace_id=identity["workspace_id"],
+        branch_public_id=identity["branch_public_id"],
+        target_logical_uuid=identity["target_logical_uuid"],
+        model_revision=identity["model_revision"],
         title=title,
         description=description,
         target_type=node_kind,
@@ -210,8 +461,8 @@ def build_single_confirmation_task(
         priority=priority,
         created_by_user_id=creator_id,
         assigned_to_user_id=assigned_to_user_id,
-        content_snapshot=snapshot_result["snapshot"],
-        content_hash=snapshot_result["hash"],
+        content_snapshot=identity["content_snapshot"],
+        content_hash=identity["content_hash"],
         due_at=due_at,
     )
 
@@ -282,16 +533,21 @@ async def process_batch_targets(
             node_kind,
             node_id,
         )
+        identity = await confirmation_identity(session, node)
         processed_targets.append(
             {
                 "node_kind": node_kind,
                 "node_id": node_id,
+                "logical_uuid": identity["target_logical_uuid"],
+                "workspace_id": identity["workspace_id"],
+                "branch_public_id": identity["branch_public_id"],
+                "model_revision": identity["model_revision"],
                 "node_name": (
                     getattr(node, "name", None)
                     or snapshot_result["snapshot"].get("name")
                 ),
-                "snapshot": snapshot_result["snapshot"],
-                "hash": snapshot_result["hash"],
+                "snapshot": identity["content_snapshot"],
+                "hash": identity["content_hash"],
                 "old_status": mark_needs_confirmation(node),
             }
         )
@@ -308,10 +564,17 @@ def build_batch_confirmation_task(
     priority: str,
     due_at,
     processed_targets: list[dict],
+    workspace_id: int,
+    branch_public_id: str,
+    public_ref: str,
 ) -> CollaborationTaskModel:
     return CollaborationTaskModel(
         project_id=project_id,
         task_type="confirm_nodes",
+        public_ref=public_ref,
+        workspace_id=workspace_id,
+        branch_public_id=branch_public_id,
+        model_revision=processed_targets[0]["model_revision"],
         title=title,
         description=description,
         target_type=None,

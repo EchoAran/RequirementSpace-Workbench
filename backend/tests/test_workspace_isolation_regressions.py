@@ -54,9 +54,12 @@ async def env(monkeypatch, tmp_path):
         project = ProjectModel(owner_user_id=1, name="Audit project", user_requirements="PROJECT_ROOT_REQUIREMENTS")
         session.add(project)
         await session.flush()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
         workspaces = {}
         for name in ["main", "work/a", "work/b"]:
-            branch = RequirementBranchModel(project_id=project.id, name=name, created_by_user_id=1,
+            branch = RequirementBranchModel(project_id=project.id, name=name, created_by_user_id=1, responsible_user_id=1,
                                             is_protected=name == "main", is_default=name == "main")
             session.add(branch)
             await session.flush()
@@ -123,7 +126,7 @@ async def seed_foreign_actor(env):
     foreign = ProjectModel(owner_user_id=private_owner.id, name="Not a member", user_requirements="private")
     env.session.add(foreign)
     await env.session.commit()
-    foreign_branch = RequirementBranchModel(project_id=foreign.id, name="main")
+    foreign_branch = RequirementBranchModel(project_id=foreign.id, responsible_user_id=1, name="main")
     env.session.add(foreign_branch)
     await env.session.commit()
     foreign_workspace = BranchWorkspaceModel(project_id=foreign.id, branch_id=foreign_branch.id)

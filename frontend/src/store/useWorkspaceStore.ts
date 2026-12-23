@@ -184,6 +184,37 @@ export const getFriendlyErrorMessage = (rawError: string): string => {
 
 
 
+export interface WriteBasis {
+  kind: "actor" | "feature" | "acceptance_criterion";
+  id: number;
+  updatedAt: string | null;
+  modelRevision: number | null;
+  beforeRevision: number | null;
+  projectId: string | null;
+  branchRef: string | null;
+  sessionVersion: number;
+}
+
+export interface WriteConfirmation {
+  ok: boolean;
+  basis: WriteBasis | null;
+}
+
+export interface AcceptanceCriterionDraftContext {
+  projectId: string;
+  branchRef: string;
+  lastSeenUpdatedAt?: string;
+  modelRevision: number | null;
+}
+
+const activityCursorSequence = (cursor: string | null): number | null => {
+  if (!cursor) return null;
+  const parts = cursor.split(":");
+  if (parts.length !== 3 || parts[0] !== "workspace") return null;
+  const sequence = Number(parts[2]);
+  return Number.isFinite(sequence) ? sequence : null;
+};
+
 export interface WorkspaceState {
   sessionVersion: number;
   currentSystemView: 'home' | 'onboarding' | 'workspace';
@@ -247,7 +278,14 @@ export interface WorkspaceState {
   commitError: string | null;
   /** 编辑弹窗等未保存输入是否打开；分支切换前需确认。 */
   editDirty: boolean;
-  setEditDirty: (open: boolean) => void;
+  /** 每个编辑器/弹窗的未保存输入归属；多个编辑器同时打开时互不清除。 */
+  dirtyEditors: Record<string, boolean>;
+  setEditDirty: (open: boolean, owner?: string) => void;
+  externalUpdatePending: boolean;
+  setExternalUpdatePending: (pending: boolean) => void;
+  activityCursor: string | null;
+  modelRevision: number | null;
+  lastWriteBasis: WriteBasis | null;
   /** 待确认的分支切换目标；非空时全局守卫弹窗展示。 */
   pendingBranchRef: string | null;
   setPendingBranchRef: (ref: string | null) => void;
@@ -382,12 +420,24 @@ export interface WorkspaceState {
   // Manual CRUD Actions
   // Actors
   addActor: (name: string, description: string) => Promise<void>;
-  updateActor: (actorId: number, updates: Partial<ActorNode>) => Promise<void>;
+  updateActor: (
+    actorId: number,
+    updates: Partial<ActorNode> & {
+      lastSeenUpdatedAt?: string;
+      modelRevision?: number | null;
+    },
+  ) => Promise<WriteConfirmation>;
   deleteActor: (actorId: number) => Promise<void>;
 
   // Features
   addFeature: (name: string, description: string, parentId: number | null) => Promise<void>;
-  updateFeature: (featureId: number, updates: Partial<FeatureNode>) => Promise<void>;
+  updateFeature: (
+    featureId: number,
+    updates: Partial<FeatureNode> & {
+      lastSeenUpdatedAt?: string;
+      modelRevision?: number | null;
+    },
+  ) => Promise<WriteConfirmation>;
   deleteFeature: (featureId: number) => Promise<void>;
 
   // Scenarios & ACs
@@ -395,8 +445,19 @@ export interface WorkspaceState {
   updateScenario: (featureId: number, scenarioId: number, updates: Partial<ScenarioNode>) => Promise<void>;
   deleteScenario: (featureId: number, scenarioId: number) => Promise<void>;
   
-  addAcceptanceCriterion: (featureId: number, scenarioId: number, content: string) => Promise<void>;
-  updateAcceptanceCriterion: (featureId: number, scenarioId: number, criterionId: number, content: string) => Promise<void>;
+  addAcceptanceCriterion: (
+    featureId: number,
+    scenarioId: number,
+    content: string,
+    draft: AcceptanceCriterionDraftContext,
+  ) => Promise<WriteConfirmation>;
+  updateAcceptanceCriterion: (
+    featureId: number,
+    scenarioId: number,
+    criterionId: number,
+    content: string,
+    draft: AcceptanceCriterionDraftContext,
+  ) => Promise<WriteConfirmation>;
   deleteAcceptanceCriterion: (featureId: number, scenarioId: number, criterionId: number) => Promise<void>;
 
   // Business Objects
@@ -436,6 +497,7 @@ export interface WorkspaceState {
   openSlot: (slotId: string) => void;
   expandSlot: (slotId: string) => Promise<void>;
   acceptChoice: (choiceId: string, force?: boolean, expectedWorkspaceVersion?: string | number | null) => Promise<void>;
+  previewChoice: (choiceId: string) => Promise<any | null>;
   rejectChoice: (choiceId: string) => Promise<void>;
   discardChoiceGroup: (groupId: number) => Promise<void>;
   activeStaleChoice: { projectId: string; choiceId: number; staleReason: string } | null;
@@ -466,7 +528,7 @@ export interface WorkspaceState {
   prepareShadowDraft: () => Promise<any>;
   getShadowDraft: (draftId: string) => Promise<any>;
   discardShadowDraft: (draftId: string) => Promise<void>;
-  commitShadowDraft: (draftId: string) => Promise<void>;
+  commitShadowDraft: (draftId: string, draftBranch: string) => Promise<void>;
   regenerateShadowDraft: (draftId: string, feedback?: string) => Promise<any>;
   requestStageTransition: (
     action: 'enter_how' | 'enter_scope' | 'enter_preview',
@@ -519,11 +581,12 @@ export interface WorkspaceState {
   ) => Promise<any>;
   decideTask: (
     projectId: string,
-    taskId: number,
+    taskId: number | string,
     payload: {
       decision: string;
       decisionNote?: string;
-    }
+    },
+    target?: { branch?: string | null; revision?: number | null }
   ) => Promise<any>;
   cancelTask: (projectId: string, taskId: number) => Promise<any>;
 
@@ -1024,7 +1087,23 @@ export const useWorkspaceStore = create<WorkspaceState>((rawSet, get) => {
     commitLoading: false,
     commitError: null,
     editDirty: false,
-    setEditDirty: (open) => set({ editDirty: open }),
+    dirtyEditors: {},
+    setEditDirty: (open, owner = '__legacy__') => {
+      set((state) => {
+        const dirtyEditors = { ...state.dirtyEditors };
+        if (open) dirtyEditors[owner] = true;
+        else delete dirtyEditors[owner];
+        return {
+          dirtyEditors,
+          editDirty: Object.keys(dirtyEditors).length > 0,
+        };
+      });
+    },
+    activityCursor: null,
+    modelRevision: null,
+    lastWriteBasis: null,
+    externalUpdatePending: false,
+    setExternalUpdatePending: (pending) => set({ externalUpdatePending: pending }),
     pendingBranchRef: null,
     setPendingBranchRef: (ref) => set({ pendingBranchRef: ref }),
     editDiscardVersion: 0,
@@ -1038,6 +1117,7 @@ export const useWorkspaceStore = create<WorkspaceState>((rawSet, get) => {
     discardPendingEdits: () => {
       set((state) => ({
         editDirty: false,
+        dirtyEditors: {},
         pendingBranchRef: null,
         editDiscardVersion: state.editDiscardVersion + 1,
       }));
@@ -1205,6 +1285,7 @@ export const useWorkspaceStore = create<WorkspaceState>((rawSet, get) => {
       branchLoading: true,
       isLoading: true,
       error: null,
+      lastWriteBasis: null,
     });
     try {
       const space = await workspaceApi.getById(workspaceId, branchRef);
@@ -1231,12 +1312,31 @@ export const useWorkspaceStore = create<WorkspaceState>((rawSet, get) => {
   refreshWorkspace: async () => {
     const version = get().sessionVersion;
     const id = get().ir?.projectId;
+    const branchRef = get().branchRef;
     if (!id) return;
     try {
-      let space = await workspaceApi.getById(id, get().branchRef);
+      let space = await workspaceApi.getById(id, branchRef);
       if (get().sessionVersion !== version) return;
       const hydration = await loadWorkspaceHydration(id, version, get);
       if (!hydration) return;
+      const appliedRevision = get().modelRevision;
+      const appliedCursor = get().activityCursor;
+      const appliedCursorSequence = activityCursorSequence(appliedCursor);
+      const hydrationCursorSequence = activityCursorSequence(hydration.activityCursor);
+      if (
+        get().sessionVersion !== version
+        || get().branchRef !== branchRef
+        || (appliedRevision !== null && hydration.modelRevision < appliedRevision)
+        || (
+          appliedRevision !== null
+          && hydration.modelRevision === appliedRevision
+          && appliedCursorSequence !== null
+          && hydrationCursorSequence !== null
+          && hydrationCursorSequence < appliedCursorSequence
+        )
+      ) {
+        return;
+      }
       setRequestProject(id);
       setRequestModelRevision(hydration.modelRevision);
       space = hydration.projectDetail || space;
@@ -1620,6 +1720,7 @@ export const useWorkspaceStore = create<WorkspaceState>((rawSet, get) => {
       commits: null,
       branchLoading: false,
       editDirty: false,
+      dirtyEditors: {},
       pendingBranchRef: null,
       commitLoading: false,
       commitError: null,
@@ -1775,7 +1876,8 @@ export const useWorkspaceStore = create<WorkspaceState>((rawSet, get) => {
         creationWorkspaceId: null,
         creationDocuments: [],
       });
-      const opened = await get().openWorkspace(projectId, 'main');
+      // 生成内容落在新的可编辑分支，main 只保留原始意图与基线。
+      const opened = await get().openWorkspace(projectId, res.editableBranchId);
       if (!opened) return null;
       set({ lastActionMessageToken: 'store.project.modelFrameworkConfirmed' });
       return projectId;
@@ -1888,7 +1990,7 @@ export const useWorkspaceStore = create<WorkspaceState>((rawSet, get) => {
         creationWorkspaceId: null,
         creationDocuments: [],
       });
-      const opened = await get().openWorkspace(String(projectId), 'main');
+      const opened = await get().openWorkspace(String(projectId), res.editableBranchId);
       if (!opened) return null;
       set({ lastActionMessageToken: 'store.project.createdSuccess' });
       // Reload open groups since this one is resolved
@@ -1940,7 +2042,7 @@ export const useWorkspaceStore = create<WorkspaceState>((rawSet, get) => {
       if (!projectId) {
         throw new Error('project_id_missing');
       }
-      const opened = await get().openWorkspace(String(projectId), 'main');
+      const opened = await get().openWorkspace(String(projectId), res.editableBranchId);
       if (!opened) return null;
       set({
         activeChoiceGroup: null,
@@ -2111,11 +2213,12 @@ export const useWorkspaceStore = create<WorkspaceState>((rawSet, get) => {
     const version = get().sessionVersion;
     set({ isLoading: true, error: null });
     try {
+      const creationWorkspaceId = get().creationWorkspaceId;
       const res = await workspaceApi.createBlankProject({
-        user_requirements: prompt,
-        project_name: name,
-        project_description: description,
-        knowledge_workspace_id: get().creationWorkspaceId || undefined,
+        name,
+        initial_intent: prompt,
+        description,
+        knowledge_refs: creationWorkspaceId ? [creationWorkspaceId] : [],
       });
       if (get().sessionVersion !== version) return null;
       const projectId = res.projectId;
@@ -2126,7 +2229,7 @@ export const useWorkspaceStore = create<WorkspaceState>((rawSet, get) => {
         creationWorkspaceId: null,
         creationDocuments: [],
       });
-      const opened = await get().openWorkspace(String(projectId), 'main');
+      const opened = await get().openWorkspace(String(projectId), res.editableBranchId);
       if (!opened) return null;
       set({ lastActionMessageToken: 'store.project.blankWorkspaceInitialized' });
       return String(projectId);
@@ -2393,7 +2496,7 @@ export const useWorkspaceStore = create<WorkspaceState>((rawSet, get) => {
     set({ isLoading: true, error: null, lastActionMessageToken: 'store.actor.applyingDraft' });
     try {
       if (draft.perceptionJobId !== undefined) {
-        await workspaceApi.confirmSlotFillingDraft(draftId);
+        await workspaceApi.confirmSlotFillingDraft(draftId, withWorkspaceId(get()), draft.branchName);
       } else {
         await workspaceApi.confirmActorGenerationDraft(draftId);
       }
@@ -2462,7 +2565,7 @@ export const useWorkspaceStore = create<WorkspaceState>((rawSet, get) => {
     set({ isLoading: true, error: null, lastActionMessageToken: 'store.feature.applyingTree' });
     try {
       if (draft.perceptionJobId !== undefined) {
-        await workspaceApi.confirmSlotFillingDraft(draftId);
+        await workspaceApi.confirmSlotFillingDraft(draftId, withWorkspaceId(get()), draft.branchName);
       } else {
         await workspaceApi.confirmFeatureGenerationDraft(draftId);
       }
@@ -2529,7 +2632,7 @@ export const useWorkspaceStore = create<WorkspaceState>((rawSet, get) => {
     set({ isLoading: true, error: null, lastActionMessageToken: 'store.flow.applyingFlow' });
     try {
       if (isSlotFillingDraft(draft)) {
-        await workspaceApi.confirmSlotFillingDraft(draftId);
+        await workspaceApi.confirmSlotFillingDraft(draftId, withWorkspaceId(get()), draft.branchName);
       } else {
         await workspaceApi.confirmFlowGenerationDraft(draftId);
       }
@@ -2767,7 +2870,7 @@ export const useWorkspaceStore = create<WorkspaceState>((rawSet, get) => {
         const draftId = draft.draftId;
         if (!draftId) return;
         if (draft.perceptionJobId !== undefined) {
-          await workspaceApi.confirmSlotFillingDraft(draftId);
+          await workspaceApi.confirmSlotFillingDraft(draftId, withWorkspaceId(get()), draft.branchName);
         } else {
           await workspaceApi.confirmScenarioGenerationDraft(draftId, { generate_acceptance_criteria: generateAc });
         }
@@ -2855,7 +2958,7 @@ export const useWorkspaceStore = create<WorkspaceState>((rawSet, get) => {
     set({ isLoading: true, error: null, lastActionMessageToken: 'store.finding.applyingAC' });
     try {
       if (draft.perceptionJobId !== undefined) {
-        await workspaceApi.confirmSlotFillingDraft(draftId);
+        await workspaceApi.confirmSlotFillingDraft(draftId, withWorkspaceId(get()), draft.branchName);
       } else {
         await workspaceApi.confirmAcceptanceCriteriaGenerationDraft(draftId);
       }
@@ -3035,28 +3138,64 @@ export const useWorkspaceStore = create<WorkspaceState>((rawSet, get) => {
   updateActor: async (actorId, updates) => {
     if (!get().workspaceCanWrite()) {
       set({ error: 'versionControl.readOnlyToast' });
-      return;
+      return { ok: false, basis: null };
     }
     const version = get().sessionVersion;
     const pId = withWorkspaceId(get());
     const actor = (get().ir?.actors || []).find((x: any) => x.actorId === actorId);
     try {
-      await workspaceApi.updateActor(pId, actorId, {
-        name: updates.actorName,
-        description: updates.actorDescription,
-        last_seen_updated_at: actor?.updatedAt
-      });
-      if (get().sessionVersion !== version) return;
+      const writeProjectId = get().ir?.projectId ?? null;
+      const writeBranchRef = get().branchRef;
+      const result = await workspaceApi.updateActor(
+        pId,
+        actorId,
+        {
+          name: updates.actorName,
+          description: updates.actorDescription,
+          last_seen_updated_at:
+            updates.lastSeenUpdatedAt ?? actor?.updatedAt,
+        },
+        writeBranchRef,
+        updates.modelRevision,
+      );
+      if (
+        get().sessionVersion !== version
+        || get().branchRef !== writeBranchRef
+      ) {
+        return { ok: false, basis: null };
+      }
+      const previousBasis = get().lastWriteBasis;
+      const nextRevision = result?.modelRevision ?? get().modelRevision;
+      const nextBasis: WriteBasis = {
+        kind: "actor",
+        id: actorId,
+        updatedAt: result?.data?.updatedAt ?? result?.data?.updated_at ?? actor?.updatedAt ?? null,
+        modelRevision: nextRevision,
+        beforeRevision: updates.modelRevision ?? null,
+        projectId: writeProjectId,
+        branchRef: writeBranchRef,
+        sessionVersion: version,
+      };
+      const sameBasisContext = previousBasis !== null
+        && previousBasis.projectId === writeProjectId
+        && previousBasis.branchRef === writeBranchRef
+        && previousBasis.sessionVersion === version;
+      if (!sameBasisContext || previousBasis.modelRevision === null
+          || (nextRevision !== null && nextRevision > previousBasis.modelRevision)) {
+        set({ lastWriteBasis: nextBasis });
+      }
       await get().refreshWorkspace();
-      if (get().sessionVersion !== version) return;
+      if (get().sessionVersion !== version) return { ok: false, basis: null };
       set({ lastActionMessageToken: 'store.actor.updateSuccess' });
+      return { ok: true, basis: nextBasis };
     } catch (err: any) {
-      if (get().sessionVersion !== version) return;
+      if (get().sessionVersion !== version) return { ok: false, basis: null };
       if (err?.status === 409) {
         set({ error: 'store.actor.parallelConflict' });
       } else {
         set({ error: err instanceof Error ? err.message : 'store.actor.updateFailed' });
       }
+      return { ok: false, basis: null };
     }
   },
 
@@ -3094,18 +3233,11 @@ export const useWorkspaceStore = create<WorkspaceState>((rawSet, get) => {
     }
     const version = get().sessionVersion;
     const pId = withWorkspaceId(get());
-    let finalParentId = parentId;
-    if (parentId === null) {
-      const dbRoot = get().ir?.features?.find((f: any) => f.parentId === null);
-      if (dbRoot) {
-        finalParentId = dbRoot.featureId;
-      }
-    }
     try {
       await workspaceApi.createFeature(pId, {
         name,
         description,
-        parent_id: finalParentId
+        parent_id: parentId
       });
       if (get().sessionVersion !== version) return;
       await get().refreshWorkspace();
@@ -3123,29 +3255,74 @@ export const useWorkspaceStore = create<WorkspaceState>((rawSet, get) => {
   updateFeature: async (featureId, updates) => {
     if (!get().workspaceCanWrite()) {
       set({ error: 'versionControl.readOnlyToast' });
-      return;
+      return { ok: false, basis: null };
     }
     const version = get().sessionVersion;
     const pId = withWorkspaceId(get());
     const original = get().ir?.features?.find((f: any) => f.featureId === featureId);
     try {
-      await workspaceApi.updateFeature(pId, featureId, {
-        name: updates.featureName !== undefined ? updates.featureName : original?.featureName,
-        description: updates.featureDescription !== undefined ? updates.featureDescription : original?.featureDescription,
-        actor_ids: updates.actorIds !== undefined ? updates.actorIds : original?.actorIds,
-        last_seen_updated_at: original?.updatedAt
-      });
-      if (get().sessionVersion !== version) return;
+      const writeProjectId = get().ir?.projectId ?? null;
+      const writeBranchRef = get().branchRef;
+      const result = await workspaceApi.updateFeature(
+        pId,
+        featureId,
+        {
+          name:
+            updates.featureName !== undefined
+              ? updates.featureName
+              : original?.featureName,
+          description:
+            updates.featureDescription !== undefined
+              ? updates.featureDescription
+              : original?.featureDescription,
+          actor_ids:
+            updates.actorIds !== undefined
+              ? updates.actorIds
+              : original?.actorIds,
+          last_seen_updated_at:
+            updates.lastSeenUpdatedAt ?? original?.updatedAt,
+        },
+        writeBranchRef,
+        updates.modelRevision,
+      );
+      if (
+        get().sessionVersion !== version
+        || get().branchRef !== writeBranchRef
+      ) {
+        return { ok: false, basis: null };
+      }
+      const previousBasis = get().lastWriteBasis;
+      const nextRevision = result?.modelRevision ?? get().modelRevision;
+      const nextBasis: WriteBasis = {
+        kind: "feature",
+        id: featureId,
+        updatedAt: result?.data?.updatedAt ?? result?.data?.updated_at ?? original?.updatedAt ?? null,
+        modelRevision: nextRevision,
+        beforeRevision: updates.modelRevision ?? null,
+        projectId: writeProjectId,
+        branchRef: writeBranchRef,
+        sessionVersion: version,
+      };
+      const sameBasisContext = previousBasis !== null
+        && previousBasis.projectId === writeProjectId
+        && previousBasis.branchRef === writeBranchRef
+        && previousBasis.sessionVersion === version;
+      if (!sameBasisContext || previousBasis.modelRevision === null
+          || (nextRevision !== null && nextRevision > previousBasis.modelRevision)) {
+        set({ lastWriteBasis: nextBasis });
+      }
       await get().refreshWorkspace();
-      if (get().sessionVersion !== version) return;
+      if (get().sessionVersion !== version) return { ok: false, basis: null };
       set({ lastActionMessageToken: 'store.feature.updateSuccess' });
+      return { ok: true, basis: nextBasis };
     } catch (err: any) {
-      if (get().sessionVersion !== version) return;
+      if (get().sessionVersion !== version) return { ok: false, basis: null };
       if (err?.status === 409) {
         set({ error: 'store.feature.parallelConflict' });
       } else {
         set({ error: err instanceof Error ? err.message : 'store.feature.updateFailed' });
       }
+      return { ok: false, basis: null };
     }
   },
 
@@ -3265,29 +3442,119 @@ export const useWorkspaceStore = create<WorkspaceState>((rawSet, get) => {
   },
 
   // Acceptance Criteria CRUD
-  addAcceptanceCriterion: async (_featureId, scenarioId, content) => {
+  addAcceptanceCriterion: async (_featureId, scenarioId, content, draft) => {
     if (!get().workspaceCanWrite()) {
       set({ error: 'versionControl.readOnlyToast' });
-      return;
+      return { ok: false, basis: null };
     }
     const version = get().sessionVersion;
     const pId = withWorkspaceId(get());
     try {
-      await workspaceApi.createAcceptanceCriterion(pId, scenarioId, { content });
-      if (get().sessionVersion !== version) return;
+      const writeProjectId = draft.projectId || pId;
+      const writeBranchRef = draft.branchRef;
+      const result = await workspaceApi.createAcceptanceCriterion(
+        writeProjectId,
+        scenarioId,
+        { content },
+        writeBranchRef,
+        draft.modelRevision,
+      );
+      if (
+        get().sessionVersion !== version
+        || get().branchRef !== writeBranchRef
+        || get().ir?.projectId !== writeProjectId
+      ) {
+        return { ok: false, basis: null };
+      }
+      const previousBasis = get().lastWriteBasis;
+      const nextRevision = result?.modelRevision ?? get().modelRevision;
+      const responseId = Number(result?.data?.criterionId ?? result?.data?.criterion_id ?? 0);
+      const nextBasis: WriteBasis = {
+        kind: "acceptance_criterion",
+        id: responseId,
+        updatedAt:
+          result?.data?.updatedAt
+          ?? result?.data?.updated_at
+          ?? null,
+        modelRevision: nextRevision,
+        beforeRevision: draft.modelRevision ?? null,
+        projectId: writeProjectId,
+        branchRef: writeBranchRef,
+        sessionVersion: version,
+      };
+      const sameBasisContext = previousBasis !== null
+        && previousBasis.projectId === writeProjectId
+        && previousBasis.branchRef === writeBranchRef
+        && previousBasis.sessionVersion === version;
+      if (
+        !sameBasisContext
+        || previousBasis.modelRevision === null
+        || (nextRevision !== null && nextRevision > previousBasis.modelRevision)
+      ) {
+        set({ lastWriteBasis: nextBasis });
+      }
       await get().refreshWorkspace();
-      if (get().sessionVersion !== version) return;
+      if (get().sessionVersion !== version) return { ok: false, basis: null };
+      let refreshed: any = null;
+      for (const feature of (get().ir?.features || [])) {
+        for (const scenario of (feature.scenarios || [])) {
+          if (scenario.scenarioId !== scenarioId) continue;
+          for (const criterion of (scenario.acceptanceCriteria || [])) {
+            if (responseId > 0 && criterion.criterionId === responseId) {
+              refreshed = criterion;
+              break;
+            }
+            if (responseId === 0 && criterion.criterionContent === content) {
+              refreshed = criterion;
+              break;
+            }
+          }
+          if (refreshed) break;
+        }
+        if (refreshed) break;
+      }
+      const confirmedBasis: WriteBasis = {
+        ...nextBasis,
+        id: refreshed?.criterionId ?? nextBasis.id,
+        updatedAt: refreshed?.updatedAt ?? nextBasis.updatedAt,
+      };
+      const currentBasis = get().lastWriteBasis;
+      if (
+        currentBasis?.kind === "acceptance_criterion"
+        && currentBasis.id === nextBasis.id
+        && currentBasis.projectId === writeProjectId
+        && currentBasis.branchRef === writeBranchRef
+        && currentBasis.sessionVersion === version
+        && currentBasis.modelRevision === nextRevision
+      ) {
+        set({ lastWriteBasis: confirmedBasis });
+      }
       set({ lastActionMessageToken: 'store.ac.createSuccess' });
-    } catch (err) {
-      if (get().sessionVersion !== version) return;
-      set({ error: err instanceof Error ? err.message : 'store.finding.generateFailed' });
+      if (
+        currentBasis?.kind === "acceptance_criterion"
+        && currentBasis.projectId === writeProjectId
+        && currentBasis.branchRef === writeBranchRef
+        && currentBasis.sessionVersion === version
+        && (currentBasis.modelRevision ?? -1) > (nextRevision ?? -1)
+      ) {
+        return { ok: true, basis: currentBasis };
+      }
+      return { ok: true, basis: confirmedBasis };
+    } catch (err: any) {
+      if (get().sessionVersion !== version) return { ok: false, basis: null };
+      if (err?.status === 409) {
+        set({ error: 'store.ac.parallelConflict' });
+      } else {
+        set({ error: err instanceof Error ? err.message : 'store.finding.generateFailed' });
+      }
+      return { ok: false, basis: null };
     }
   },
 
-  updateAcceptanceCriterion: async (_featureId, scenarioId, criterionId, content) => {
+  updateAcceptanceCriterion: async (_featureId, scenarioId, criterionId, content, draft) => {
     if (!get().workspaceCanWrite()) {
       set({ error: 'versionControl.readOnlyToast' });
-      return;
+      return { ok: false, basis: null };
     }
     const version = get().sessionVersion;
     const pId = withWorkspaceId(get());
@@ -3302,21 +3569,98 @@ export const useWorkspaceStore = create<WorkspaceState>((rawSet, get) => {
       }
     }
     try {
-      await workspaceApi.updateAcceptanceCriterion(pId, scenarioId, criterionId, {
-        content,
-        last_seen_updated_at: originalAc?.updatedAt
-      });
-      if (get().sessionVersion !== version) return;
+      const writeProjectId = draft.projectId || pId;
+      const writeBranchRef = draft.branchRef;
+      const result = await workspaceApi.updateAcceptanceCriterion(
+        writeProjectId,
+        scenarioId,
+        criterionId,
+        {
+          content,
+          last_seen_updated_at: draft.lastSeenUpdatedAt ?? originalAc?.updatedAt,
+        },
+        writeBranchRef,
+        draft.modelRevision,
+      );
+      if (
+        get().sessionVersion !== version
+        || get().branchRef !== writeBranchRef
+        || get().ir?.projectId !== writeProjectId
+      ) {
+        return { ok: false, basis: null };
+      }
+      const previousBasis = get().lastWriteBasis;
+      const nextRevision = result?.modelRevision ?? get().modelRevision;
+      const nextBasis: WriteBasis = {
+        kind: "acceptance_criterion",
+        id: criterionId,
+        updatedAt:
+          result?.data?.updatedAt
+          ?? result?.data?.updated_at
+          ?? originalAc?.updatedAt
+          ?? null,
+        modelRevision: nextRevision,
+        beforeRevision: draft.modelRevision ?? null,
+        projectId: writeProjectId,
+        branchRef: writeBranchRef,
+        sessionVersion: version,
+      };
+      const sameBasisContext = previousBasis !== null
+        && previousBasis.projectId === writeProjectId
+        && previousBasis.branchRef === writeBranchRef
+        && previousBasis.sessionVersion === version;
+      if (
+        !sameBasisContext
+        || previousBasis.modelRevision === null
+        || (nextRevision !== null && nextRevision > previousBasis.modelRevision)
+      ) {
+        set({ lastWriteBasis: nextBasis });
+      }
       await get().refreshWorkspace();
-      if (get().sessionVersion !== version) return;
+      if (get().sessionVersion !== version) return { ok: false, basis: null };
+      let confirmedUpdatedAt = nextBasis.updatedAt;
+      for (const feature of (get().ir?.features || [])) {
+        for (const scenario of (feature.scenarios || [])) {
+          const refreshed = (scenario.acceptanceCriteria || []).find((item: any) => item.criterionId === criterionId);
+          if (refreshed?.updatedAt) {
+            confirmedUpdatedAt = refreshed.updatedAt;
+            break;
+          }
+        }
+        if (confirmedUpdatedAt && confirmedUpdatedAt !== nextBasis.updatedAt) break;
+      }
+      const confirmedBasis: WriteBasis = { ...nextBasis, updatedAt: confirmedUpdatedAt };
+      const currentBasis = get().lastWriteBasis;
+      if (
+        currentBasis?.kind === "acceptance_criterion"
+        && currentBasis.id === criterionId
+        && currentBasis.projectId === writeProjectId
+        && currentBasis.branchRef === writeBranchRef
+        && currentBasis.sessionVersion === version
+        && currentBasis.modelRevision === nextRevision
+      ) {
+        set({ lastWriteBasis: confirmedBasis });
+      }
       set({ lastActionMessageToken: 'store.ac.updateSuccess' });
+      if (
+        currentBasis?.kind === "acceptance_criterion"
+        && currentBasis.id === criterionId
+        && currentBasis.projectId === writeProjectId
+        && currentBasis.branchRef === writeBranchRef
+        && currentBasis.sessionVersion === version
+        && (currentBasis.modelRevision ?? -1) > (nextRevision ?? -1)
+      ) {
+        return { ok: true, basis: currentBasis };
+      }
+      return { ok: true, basis: confirmedBasis };
     } catch (err: any) {
-      if (get().sessionVersion !== version) return;
+      if (get().sessionVersion !== version) return { ok: false, basis: null };
       if (err?.status === 409) {
         set({ error: 'store.ac.parallelConflict' });
       } else {
         set({ error: err instanceof Error ? err.message : 'store.finding.updateFailed' });
       }
+      return { ok: false, basis: null };
     }
   },
 
@@ -3752,7 +4096,6 @@ export const useWorkspaceStore = create<WorkspaceState>((rawSet, get) => {
         position: updates.position,
         semantic_tags: updates.semanticTags,
         rule_ids: updates.ruleIds,
-        confirmation_status: updates.confirmationStatus
       });
       if (get().sessionVersion !== version) return;
       await get().refreshWorkspace();
@@ -3984,6 +4327,14 @@ export const useWorkspaceStore = create<WorkspaceState>((rawSet, get) => {
       set({ error: err instanceof Error ? err.message : 'store.finding.adoptFailed', isLoading: false });
     }
   },
+
+  previewChoice: async (choiceId) => {
+    const projectId = get().ir?.projectId;
+    if (!projectId) return null;
+    const choiceIdNum = parseInt(choiceId, 10);
+    if (isNaN(choiceIdNum)) return null;
+    return workspaceApi.previewChoice(projectId, choiceIdNum, get().branchRef);
+  },
   regenerateChoiceGroup: async (groupId, feedback) => {
     const version = get().sessionVersion;
     const projectId = get().ir?.projectId;
@@ -4201,6 +4552,9 @@ export const useWorkspaceStore = create<WorkspaceState>((rawSet, get) => {
       await workspaceApi.updateNodeConfirmationStatus(projectId, nodeKind, parseInt(nodeId, 10), status);
       if (get().sessionVersion !== version) return;
       await get().refreshWorkspace();
+      if (get().sessionVersion !== version) return;
+      await get().loadProjectTasks(projectId);
+      await get().loadConfirmationSummary(projectId);
     } catch (err) {
       if (get().sessionVersion !== version) return;
       set({ error: err instanceof Error ? err.message : 'store.finding.updateNodeStatusFailed' });
@@ -4244,13 +4598,17 @@ export const useWorkspaceStore = create<WorkspaceState>((rawSet, get) => {
 
       // If the suggestion is in 'running' state, poll until it's finished or failed
       if (res.suggestion && res.suggestion.status === 'running') {
+        const executionRef = res.suggestion.action?.execution_ref;
         while (res.suggestion?.status === 'running') {
           // Wait 2 seconds before polling again
           await new Promise((resolve) => setTimeout(resolve, 2000));
           if (get().sessionVersion !== version) return;
           
-          // Poll the rediagnosis chain so the next perceptron starts after an empty result.
-          res = await workspaceApi.getRediagnoseStatus(projectId, targetStage);
+          // Poll the read-only status endpoint; terminal states stop waiting and
+          // are rendered as result or failure. Scheduling stays with explicit rediagnose.
+          res = executionRef
+            ? await workspaceApi.getRediagnoseStatus(projectId, targetStage, undefined, executionRef)
+            : await workspaceApi.getRediagnoseStatus(projectId, targetStage);
           if (get().sessionVersion !== version) return;
           
           set((s: WorkspaceState) => ({
@@ -4519,7 +4877,7 @@ export const useWorkspaceStore = create<WorkspaceState>((rawSet, get) => {
     }
   },
 
-  commitShadowDraft: async (draftId: string) => {
+  commitShadowDraft: async (draftId: string, draftBranch: string) => {
     if (!get().workspaceCanWrite()) {
       set({ error: 'versionControl.readOnlyToast' });
       return;
@@ -4528,7 +4886,7 @@ export const useWorkspaceStore = create<WorkspaceState>((rawSet, get) => {
     const projectId = withWorkspaceId(get());
     set({ isLoading: true });
     try {
-      await workspaceApi.commitShadowDraft(projectId, draftId, get().branchRef || undefined);
+      await workspaceApi.commitShadowDraft(projectId, draftId, draftBranch);
       if (get().sessionVersion !== version) return;
       set({ activeShadowDraft: null, isLoading: false });
       await get().refreshWorkspace();
@@ -4557,8 +4915,15 @@ export const useWorkspaceStore = create<WorkspaceState>((rawSet, get) => {
 
   loadProjectTasks: async (projectId: string, params?: any) => {
     const version = get().sessionVersion;
+    const branch =
+      get().currentBranch?.public_id ||
+      get().currentBranch?.name ||
+      get().branchRef;
     try {
-      const res = await workspaceApi.listProjectTasks(projectId, params);
+      const res = await workspaceApi.listProjectTasks(projectId, {
+        ...(params || {}),
+        ...(branch ? { branch } : {}),
+      });
       if (get().sessionVersion !== version) return;
       set({ tasks: res });
     } catch (err) {
@@ -4579,8 +4944,15 @@ export const useWorkspaceStore = create<WorkspaceState>((rawSet, get) => {
 
   loadConfirmationSummary: async (projectId: string) => {
     const version = get().sessionVersion;
+    const branch =
+      get().currentBranch?.public_id ||
+      get().currentBranch?.name ||
+      get().branchRef;
     try {
-      const res = await workspaceApi.getProjectConfirmationSummary(projectId);
+      const res = await workspaceApi.getProjectConfirmationSummary(
+        projectId,
+        branch ? { branch } : undefined
+      );
       if (get().sessionVersion !== version) return res;
       set({ confirmationSummary: res });
       return res;
@@ -4626,11 +4998,16 @@ export const useWorkspaceStore = create<WorkspaceState>((rawSet, get) => {
     }
   },
 
-  decideTask: async (projectId: string, taskId: number, payload: any) => {
+  decideTask: async (
+    projectId: string,
+    taskId: number | string,
+    payload: any,
+    target?: { branch?: string | null; revision?: number | null }
+  ) => {
     const version = get().sessionVersion;
     set({ isLoading: true });
     try {
-      const res = await workspaceApi.decideTask(projectId, taskId, payload);
+      const res = await workspaceApi.decideTask(projectId, taskId, payload, target);
       if (get().sessionVersion !== version) return res;
       set({ isLoading: false });
       await get().loadProjectTasks(projectId);
@@ -4773,4 +5150,3 @@ onRevisionConflict(() => {
     void state.refreshWorkspace();
   }
 });
-

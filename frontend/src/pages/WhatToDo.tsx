@@ -1,4 +1,4 @@
-import { useState, type MouseEvent, useEffect, useMemo } from 'react';
+import { useState, type MouseEvent, useEffect, useMemo, useRef } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { ChevronDown, ChevronRight, Sparkles, Check, X, RefreshCw, Plus, Trash2 } from 'lucide-react';
 import { RightObjectPanel } from '@/components/shared/RightObjectPanel';
@@ -19,6 +19,7 @@ import {
 } from '@/store/useWorkspaceStore';
 import {
   getChildCapabilities,
+  getFeatureParentOptions,
   getRootCapabilities,
 } from '@/core/selectors';
 import type { ActorNode, FeatureNode } from '@/core/schema';
@@ -27,13 +28,73 @@ import { useLocalStorageState } from '@/lib/useLocalStorageState';
 
 interface AcInlineEditorProps {
   initialContent: string;
-  onSave: (newContent: string) => void | Promise<void>;
+  initialLastSeenUpdatedAt?: string;
+  initialModelRevision: number | null;
+  initialProjectId: string;
+  initialBranchRef: string;
+  dirtyOwner: string;
+  onSave: (
+    newContent: string,
+    draft: {
+      lastSeenUpdatedAt?: string;
+      modelRevision: number | null;
+      projectId: string;
+      branchRef: string;
+    },
+  ) =>
+    | void
+    | boolean
+    | { ok: boolean; basis?: { updatedAt?: string | null; modelRevision?: number | null } | null }
+    | Promise<
+        | void
+        | boolean
+        | { ok: boolean; basis?: { updatedAt?: string | null; modelRevision?: number | null } | null }
+      >;
   onCancel: () => void;
+  onSaved?: () => void;
 }
 
-function AcInlineEditor({ initialContent, onSave, onCancel }: AcInlineEditorProps) {
+type PendingAcExit =
+  | { kind: 'close-modal' }
+  | { kind: 'edit-ac'; criterionId: number }
+  | { kind: 'add-ac'; scenarioId: number | null }
+  | { kind: 'close-editor'; target: 'edit' | 'add'; id: number };
+
+function AcInlineEditor({
+  initialContent,
+  initialLastSeenUpdatedAt,
+  initialModelRevision,
+  initialProjectId,
+  initialBranchRef,
+  dirtyOwner,
+  onSave,
+  onCancel,
+  onSaved,
+}: AcInlineEditorProps) {
   const { t } = useTranslation();
   const [content, setContent] = useState(initialContent);
+  const latestContentRef = useRef(initialContent);
+  // 编辑开始时捕获的乐观锁依据；外部刷新不得把草稿的旧依据替换成最新值。
+  const lastSeenRef = useRef(initialLastSeenUpdatedAt);
+  const modelRevisionRef = useRef(initialModelRevision);
+  const projectIdRef = useRef(initialProjectId);
+  const branchRefRef = useRef(initialBranchRef);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const mountedRef = useRef(true);
+  const setEditDirty = useWorkspaceStore((state) => state.setEditDirty);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      setEditDirty(false, dirtyOwner);
+    };
+  }, [dirtyOwner, setEditDirty]);
+
+  useEffect(() => {
+    setEditDirty(content.trim() !== initialContent.trim(), dirtyOwner);
+  }, [content, initialContent, dirtyOwner, setEditDirty]);
 
   return (
     <div className="border border-indigo-100 rounded-2xl p-4 bg-indigo-50/5 space-y-4 shadow-sm animate-in fade-in duration-200">
@@ -49,7 +110,10 @@ function AcInlineEditor({ initialContent, onSave, onCancel }: AcInlineEditorProp
       <div className="bg-white rounded-xl border border-slate-100/80 p-3 shadow-inner">
         <GherkinVisualEditor
           initialText={content}
-          onChange={setContent}
+          onChange={(value) => {
+            latestContentRef.current = value;
+            setContent(value);
+          }}
         />
       </div>
 
@@ -63,14 +127,57 @@ function AcInlineEditor({ initialContent, onSave, onCancel }: AcInlineEditorProp
         </button>
         <button
           type="button"
+          disabled={saving}
           onClick={async () => {
-            await onSave(content);
+            if (saving || !content.trim()) return;
+            const submittedContent = content;
+            const submittedDraft = {
+              lastSeenUpdatedAt: lastSeenRef.current,
+              modelRevision: modelRevisionRef.current,
+              projectId: projectIdRef.current,
+              branchRef: branchRefRef.current,
+            };
+            setSaving(true);
+            setSaveError(null);
+            try {
+              const result = await onSave(submittedContent, submittedDraft);
+              if (!mountedRef.current) return;
+              const saved = typeof result === 'object' && result !== null && 'ok' in result
+                ? Boolean(result.ok)
+                : result !== false;
+              if (!saved) {
+                const errorKey = useWorkspaceStore.getState().error;
+                setSaveError(t(errorKey === 'store.ac.parallelConflict' ? 'store.ac.parallelConflict' : 'store.ac.updateFailed'));
+                return;
+              }
+              if (typeof result === 'object' && result !== null && 'basis' in result && result.basis) {
+                if (result.basis.updatedAt) lastSeenRef.current = result.basis.updatedAt;
+                if (result.basis.modelRevision !== null && result.basis.modelRevision !== undefined) {
+                  modelRevisionRef.current = result.basis.modelRevision;
+                }
+              }
+              // 保存等待期间继续输入时，成功回包只确认本次提交的内容，
+              // 保留新草稿与编辑器；下一次显式保存使用刚确认的修订/对象时间。
+              if (latestContentRef.current.trim() !== submittedContent.trim()) {
+                setSaveError(null);
+                return;
+              }
+              setSaveError(null);
+              onSaved?.();
+            } finally {
+              if (mountedRef.current) setSaving(false);
+            }
           }}
-          className="px-3.5 py-1.5 bg-indigo-600 text-white text-[10px] font-bold rounded-lg hover:bg-indigo-700 shadow-sm"
+          className="px-3.5 py-1.5 bg-indigo-600 text-white text-[10px] font-bold rounded-lg hover:bg-indigo-700 shadow-sm disabled:opacity-50"
         >
-          {t('what.confirmSave')}
+          {saving ? t('common.saving') : t('what.confirmSave')}
         </button>
       </div>
+      {saveError && (
+        <div role="alert" className="text-[10px] font-bold text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+          {saveError}
+        </div>
+      )}
     </div>
   );
 }
@@ -299,6 +406,8 @@ export function WhatToDo() {
   } = useWorkspaceStore();
   
   const actors = useWorkspaceStore(selectActors);
+  const currentModelRevision = useWorkspaceStore((state) => state.modelRevision);
+  const currentBranchRef = useWorkspaceStore((state) => state.branchRef);
 
   const rootCapabilities = getRootCapabilities(ir as any) as any[];
   
@@ -363,7 +472,11 @@ export function WhatToDo() {
     setShowAddScenarioForm(false);
     setIsTransitionModalOpen(false);
     setAiDialogTarget(null);
+    setScenarioManagerFeature(null);
+    setEditingAcId(null);
+    setModalAddingAcForScenId(null);
     setEditingScenarioId(null);
+    setPendingAcExit(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editDiscardVersion]);
 
@@ -373,8 +486,70 @@ export function WhatToDo() {
   const [editingScenarioContent, setEditingScenarioContent] = useState('');
   const [editingScenarioActorId, setEditingScenarioActorId] = useState<number>(0);
   const [editingAcId, setEditingAcId] = useState<number | null>(null);
+  const [pendingAcExit, setPendingAcExit] = useState<PendingAcExit | null>(null);
+  const dirtyEditors = useWorkspaceStore((state) => state.dirtyEditors);
   const [collapsedScenarioIds, setCollapsedScenarioIds] = useLocalStorageState<Record<number, boolean>>(`what-collapsed-scenarios-${ir?.projectId ?? ''}`, {});
   const [collapsedAcScenarioIds, setCollapsedAcScenarioIds] = useLocalStorageState<Record<number, boolean>>(`what-collapsed-ac-scenarios-${ir?.projectId ?? ''}`, {});
+
+  const hasUnsavedAcDraft =
+    (editingAcId !== null && Boolean(dirtyEditors[`what-ac:${editingAcId}`])) ||
+    (modalAddingAcForScenId !== null && Boolean(dirtyEditors[`what-ac-add:${modalAddingAcForScenId}`]));
+
+  const performAcExit = (action: PendingAcExit) => {
+    setPendingAcExit(null);
+    if (action.kind === 'close-modal') {
+      setEditingAcId(null);
+      setModalAddingAcForScenId(null);
+      setScenarioManagerFeature(null);
+    } else if (action.kind === 'edit-ac') {
+      setModalAddingAcForScenId(null);
+      setEditingAcId(action.criterionId);
+    } else if (action.kind === 'add-ac') {
+      setEditingAcId(null);
+      setModalAddingAcForScenId(action.scenarioId);
+    } else if (action.target === 'edit') {
+      setEditingAcId(null);
+    } else {
+      setModalAddingAcForScenId(null);
+    }
+  };
+
+  const requestAcExit = (action: PendingAcExit) => {
+    if (hasUnsavedAcDraft) {
+      setPendingAcExit(action);
+      return;
+    }
+    performAcExit(action);
+  };
+
+  const requestCloseAcEditor = (target: 'edit' | 'add', id: number) => {
+    const owner = target === 'edit' ? `what-ac:${id}` : `what-ac-add:${id}`;
+    if (dirtyEditors[owner]) {
+      setPendingAcExit({ kind: 'close-editor', target, id });
+      return;
+    }
+    performAcExit({ kind: 'close-editor', target, id });
+  };
+
+  const requestEditAc = (criterionId: number) => {
+    if (editingAcId === criterionId && modalAddingAcForScenId === null) return;
+    requestAcExit({ kind: 'edit-ac', criterionId });
+  };
+
+  const requestAddAc = (scenarioId: number) => {
+    const isAdding = modalAddingAcForScenId === scenarioId;
+    requestAcExit({ kind: 'add-ac', scenarioId: isAdding ? null : scenarioId });
+  };
+
+  const requestCloseScenarioManager = () => {
+    requestAcExit({ kind: 'close-modal' });
+  };
+
+  useEffect(() => {
+    setEditDirty(editingScenarioId !== null, 'what-scenario-inline');
+  }, [editingScenarioId, setEditDirty]);
+
+  useEffect(() => () => setEditDirty(false, 'what-scenario-inline'), [setEditDirty]);
 
   const toggleCap = (e: MouseEvent, id: string) => {
     e.stopPropagation();
@@ -383,7 +558,7 @@ export function WhatToDo() {
 
   const leafFeatures = (ir?.features || []).filter(f => {
     const isParent = (ir?.features || []).some(child => child.parentId === f.featureId);
-    return f.parentId !== null && !isParent;
+    return !isParent;
   });
   const hasScenarios = (ir?.features || []).some(feature => (feature.scenarios || []).length > 0);
 
@@ -525,6 +700,214 @@ export function WhatToDo() {
       }
     }
   }, [managedFeatObj, highlightTarget]);
+
+  const renderCapabilityNode = (cap: any): any => {
+    const children = getChildCapabilities(ir as any, cap.id) as any[];
+    const featObj = (ir?.features || []).find(
+      (feature: any) => feature.featureId.toString() === cap.id || feature.featureId === cap.featureId
+    );
+    const capScenarios = featObj?.scenarios || [];
+    const capActors = featObj?.actorIds || [];
+    const capAcCount = capScenarios.reduce(
+      (acc: number, scenario: any) => acc + (scenario.acceptanceCriteria?.length || 0), 0
+    );
+    const boundActors = (ir?.actors || []).filter((actor: any) => capActors.includes(actor.actorId));
+
+    if (children.length === 0) {
+      return (
+        <div
+          key={cap.id}
+          id={`feature-card-${cap.id}`}
+          onClick={(e) => { e.stopPropagation(); setSelectedObject(cap); }}
+          className={`relative flex flex-col justify-center rounded-xl p-4 cursor-pointer group transition-all mb-2 border ${
+            highlightTarget === cap.id
+              ? 'ring-2 ring-amber-400 border-transparent shadow-[0_0_10px_rgba(245,158,11,0.3)] bg-amber-50/10'
+              : selectedObject?.id === cap.id
+                ? 'bg-indigo-50 border-2 border-indigo-500 z-10 shadow-sm'
+                : 'bg-white border-slate-200 hover:border-indigo-300 hover:shadow-sm'
+          }`}
+        >
+          <div className="absolute w-3 h-px bg-slate-100 -left-3 top-6"></div>
+          <div className="flex items-center justify-between mb-2">
+            <h5 className="text-xs font-bold text-slate-800 group-hover:text-indigo-700 transition-colors flex items-center gap-1.5">
+              <span className="w-1.5 h-1.5 rounded-full bg-indigo-500"></span>
+              {t('what.features.leafLabel', { title: cap.title })}
+            </h5>
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={async (e) => {
+                  e.stopPropagation();
+                  if (window.confirm(t('what.features.deleteLeafConfirm', { title: cap.title }))) {
+                    await deleteFeature(cap.featureId);
+                    if (selectedObject?.id === cap.id || selectedObject?.featureId === cap.featureId) {
+                      setSelectedObject(null);
+                    }
+                  }
+                }}
+                className="p-1 hover:bg-rose-50 border border-transparent hover:border-rose-100 rounded-md text-slate-400 hover:text-rose-600 transition-all flex items-center justify-center shadow-sm"
+                title={t('what.features.deleteLeafBtn')}
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+              <StatusBadge status={cap.status} className="scale-75 origin-right ml-[-8px]" />
+            </div>
+          </div>
+          <div className="text-xs text-slate-500 line-clamp-2 ml-4 leading-relaxed">
+            {cap.description || t('what.features.noLeafDesc')}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between ml-4 mt-3 pt-2.5 border-t border-slate-100/60 gap-3">
+            <div className="flex flex-wrap gap-1.5 text-[10px] font-bold">
+              <span className="bg-indigo-50 border border-indigo-100 text-indigo-700 px-2 py-0.5 rounded-md shadow-sm">
+                {t('what.features.scenariosCount', { count: capScenarios.length })}
+              </span>
+              <span className="bg-purple-50 border border-purple-100 text-purple-700 px-2 py-0.5 rounded-md shadow-sm">
+                {t('what.features.acCount', { count: capAcCount })}
+              </span>
+              {capActors.length > 0 ? (
+                <span
+                  className="bg-blue-50 border border-blue-200 text-blue-700 px-2 py-0.5 rounded-md shadow-sm transition-all"
+                  title={t('what.features.boundActorsLabel', { names: boundActors.map((actor: any) => actor.actorName).join(', ') })}
+                >
+                  {t('what.features.boundActorsCount', { count: capActors.length, names: boundActors.map((actor: any) => actor.actorName).join(', ') })}
+                </span>
+              ) : (
+                <span className="bg-rose-50 border border-rose-200 text-rose-600 px-2 py-0.5 rounded-md shadow-sm transition-all font-bold">
+                  {t('what.features.unboundActors')}
+                </span>
+              )}
+            </div>
+
+            {capScenarios.length > 0 ? (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setScenarioManagerFeature(cap);
+                }}
+                className="text-[10px] bg-slate-900 hover:bg-indigo-600 text-white font-bold px-2.5 py-1 rounded-lg transition-colors shadow-sm flex items-center gap-1 shrink-0"
+              >
+                {t('what.scenarios.title')}
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={isGenerating || isLoading}
+                onClick={async (e) => {
+                  e.stopPropagation();
+                  await generateScenarios([cap.featureId]);
+                }}
+                className="text-[10px] bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-2.5 py-1 rounded-lg transition-colors shadow-sm flex items-center gap-1.5 shrink-0 disabled:opacity-50"
+              >
+                {isGenerating ? (
+                  <RefreshCw className="w-3 h-3 animate-spin text-indigo-200" />
+                ) : (
+                  <Sparkles className="w-3 h-3 text-indigo-200" />
+                )}
+                {t('what.scenarios.generateBtn')}
+              </button>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div key={cap.id} className="relative">
+        <div className="absolute w-4 h-px bg-indigo-100 -left-4 top-5"></div>
+
+        <div
+          id={`feature-card-${cap.id}`}
+          onClick={() => setSelectedObject(cap)}
+          className={`rounded-xl p-4 cursor-pointer transition-all mb-2 bg-slate-50 border ${selectedObject?.id === cap.id ? 'bg-indigo-50 border-2 border-indigo-500 shadow-sm' : 'border-slate-200 hover:border-indigo-300'}`}
+        >
+          <div className="flex items-center justify-between pb-2 border-b border-slate-200/60 mb-2">
+            <div className="flex items-center gap-2">
+              <button
+                onClick={(e) => toggleCap(e, cap.id)}
+                className="p-0.5 hover:bg-slate-200 rounded text-slate-500 transition-colors animate-none"
+              >
+                {expandedCaps[cap.id] !== false ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+              </button>
+              <h4 className="font-bold text-slate-800 text-sm flex items-center gap-1.5">
+                <span className="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
+                {t('what.features.moduleLabel', { title: cap.title })}
+              </h4>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={async (e) => {
+                  e.stopPropagation();
+                  if (window.confirm(t('what.features.deleteConfirm', { title: cap.title }))) {
+                    await deleteFeature(cap.featureId);
+                    if (selectedObject?.id === cap.id || selectedObject?.featureId === cap.featureId) {
+                      setSelectedObject(null);
+                    }
+                  }
+                }}
+                className="p-1 hover:bg-rose-50 border border-transparent hover:border-rose-100 rounded-md text-slate-400 hover:text-rose-600 transition-all flex items-center justify-center animate-none shadow-sm"
+                title={t('what.features.deleteBtn')}
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setNewFeatureParentId(cap.featureId);
+                  setIsParentFixed(true);
+                  setIsAddFeatureModalOpen(true);
+                }}
+                className="p-1 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 border border-transparent hover:border-indigo-100 rounded-md transition-all shadow-sm"
+                title={t('what.features.addSubBtn')}
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setAiDialogTarget({ targetType: 'feature_leaf', anchor: { parent_feature_id: cap.featureId } });
+                }}
+                className="p-1 text-slate-400 hover:text-amber-600 hover:bg-amber-50 border border-transparent hover:border-amber-100 rounded-md transition-all shadow-sm"
+                title={t('what.features.aiChatSubBtn')}
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+              </button>
+              <StatusBadge status={cap.status} />
+            </div>
+          </div>
+
+          <p className="text-xs text-slate-500 ml-6 leading-relaxed mb-2">
+            {cap.description || t('what.features.noDesc')}
+          </p>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 ml-6">
+            <span className="bg-slate-100 text-slate-600 px-2 py-0.5 rounded border border-slate-200 text-[10px] font-medium">
+              {t('what.features.childrenCount', { count: children.length })}
+            </span>
+            {capScenarios.length > 0 && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setScenarioManagerFeature(cap);
+                }}
+                className="text-[10px] bg-slate-900 hover:bg-indigo-600 text-white font-bold px-2.5 py-1 rounded-lg transition-colors shadow-sm flex items-center gap-1 shrink-0"
+              >
+                {t('what.scenarios.title')}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {expandedCaps[cap.id] !== false && (
+          <div className="pl-6 space-y-2 mt-2 relative">
+            <div className="absolute w-px h-full bg-slate-100 left-3 top-0"></div>
+            {children.map((child: any) => renderCapabilityNode(child))}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div className="flex-1 flex w-full relative">
@@ -875,7 +1258,7 @@ export function WhatToDo() {
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                     {actors.map((actor: ActorNode) => {
                       const actorTitle = actor.actorName;
-                      const actorStatus = actor.status || 'needs_confirmation';
+                      const actorStatus = actor.status || (actor as any).confirmationStatus || 'needs_confirmation';
 
                       return (
                       <InteractiveCard
@@ -1003,196 +1386,7 @@ export function WhatToDo() {
                   </div>
 
                   <div className="space-y-4 pl-4 border-l-2 border-indigo-100 ml-2">
-                    {rootCapabilities.map(cap => {
-                      const children = getChildCapabilities(ir as any, cap.id) as any[];
-                      return (
-                        <div key={cap.id} className="relative">
-                          <div className="absolute w-4 h-px bg-indigo-100 -left-4 top-5"></div>
-                          
-                          {/* Layer 2: Functional Module (Branch Node) */}
-                          <div 
-                            onClick={() => setSelectedObject(cap)}
-                            className={`rounded-xl p-4 cursor-pointer transition-all mb-2 bg-slate-50 border ${selectedObject?.id === cap.id ? 'bg-indigo-50 border-2 border-indigo-500 shadow-sm' : 'border-slate-200 hover:border-indigo-300'}`}
-                          >
-                            <div className="flex items-center justify-between pb-2 border-b border-slate-200/60 mb-2">
-                              <div className="flex items-center gap-2">
-                                {children.length > 0 && (
-                                  <button onClick={(e) => toggleCap(e, cap.id)} className="p-0.5 hover:bg-slate-200 rounded text-slate-500 transition-colors animate-none">
-                                    {expandedCaps[cap.id] !== false ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
-                                  </button>
-                                )}
-                                <h4 className="font-bold text-slate-800 text-sm flex items-center gap-1.5">
-                                  <span className="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
-                                  {t('what.features.moduleLabel', { title: cap.title })}
-                                </h4>
-                              </div>
-                              <div className="flex items-center gap-2">
-                                <button
-                                  onClick={async (e) => {
-                                    e.stopPropagation();
-                                    if (window.confirm(t('what.features.deleteConfirm', { title: cap.title }))) {
-                                      await deleteFeature(cap.featureId);
-                                      if (selectedObject?.id === cap.id || selectedObject?.featureId === cap.featureId) {
-                                        setSelectedObject(null);
-                                      }
-                                    }
-                                  }}
-                                  className="p-1 hover:bg-rose-50 border border-transparent hover:border-rose-100 rounded-md text-slate-400 hover:text-rose-600 transition-all flex items-center justify-center animate-none shadow-sm"
-                                  title={t('what.features.deleteBtn')}
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                                <button
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setNewFeatureParentId(cap.featureId);
-                                    setIsParentFixed(true);
-                                    setIsAddFeatureModalOpen(true);
-                                  }}
-                                  className="p-1 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 border border-transparent hover:border-indigo-100 rounded-md transition-all shadow-sm"
-                                  title={t('what.features.addSubBtn')}
-                                >
-                                  <Plus className="w-3.5 h-3.5" />
-                                </button>
-                                <button
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setAiDialogTarget({ targetType: 'feature_leaf', anchor: { parent_feature_id: cap.featureId } });
-                                  }}
-                                  className="p-1 text-slate-400 hover:text-amber-600 hover:bg-amber-50 border border-transparent hover:border-amber-100 rounded-md transition-all shadow-sm"
-                                  title={t('what.features.aiChatSubBtn')}
-                                >
-                                  <Sparkles className="w-3.5 h-3.5" />
-                                </button>
-                                <StatusBadge status={cap.status} />
-                              </div>
-                            </div>
-                            
-                            <p className="text-xs text-slate-500 ml-6 leading-relaxed mb-2">
-                              {cap.description || t('what.features.noDesc')}
-                            </p>
-                            
-                            <div className="flex flex-wrap gap-2 text-[10px] font-medium ml-6">
-                              <span className="bg-slate-100 text-slate-600 px-2 py-0.5 rounded border border-slate-200">
-                                {t('what.features.childrenCount', { count: children.length })}
-                              </span>
-                            </div>
-                          </div>
-                          
-                          {/* Layer 3: Leaf Nodes (Specific Features) */}
-                          {(children.length > 0 && expandedCaps[cap.id] !== false) && (
-                            <div className="pl-6 space-y-2 mt-2 relative">
-                              <div className="absolute w-px h-full bg-slate-100 left-3 top-0"></div>
-                              {children.map(child => {
-                                const featObj = (ir?.features || []).find(f => f.featureId.toString() === child.id || f.featureId === child.featureId);
-                                const capScenarios = featObj?.scenarios || [];
-                                const capActors = featObj?.actorIds || [];
-                                const capAcCount = capScenarios.reduce((acc: number, s: any) => acc + (s.acceptanceCriteria?.length || 0), 0);
-                                const boundActors = (ir?.actors || []).filter((a: any) => capActors.includes(a.actorId));
-
-                                return (
-                                  <div 
-                                    key={child.id} 
-                                    id={`feature-card-${child.id}`}
-                                    onClick={(e) => { e.stopPropagation(); setSelectedObject(child); }}
-                                    className={`relative flex flex-col justify-center rounded-xl p-4 cursor-pointer group transition-all mb-2 border ${
-                                      highlightTarget === child.id
-                                        ? 'ring-2 ring-amber-400 border-transparent shadow-[0_0_10px_rgba(245,158,11,0.3)] bg-amber-50/10'
-                                        : selectedObject?.id === child.id 
-                                          ? 'bg-indigo-50 border-2 border-indigo-500 z-10 shadow-sm' 
-                                          : 'bg-white border-slate-200 hover:border-indigo-300 hover:shadow-sm'
-                                    }`}
-                                  >
-                                    <div className="absolute w-3 h-px bg-slate-100 -left-3 top-6"></div>
-                                    <div className="flex items-center justify-between mb-2">
-                                      <h5 className="text-xs font-bold text-slate-800 group-hover:text-indigo-700 transition-colors flex items-center gap-1.5">
-                                        <span className="w-1.5 h-1.5 rounded-full bg-indigo-500"></span>
-                                        {t('what.features.leafLabel', { title: child.title })}
-                                      </h5>
-                                      <div className="flex items-center gap-1.5">
-                                        <button
-                                          onClick={async (e) => {
-                                            e.stopPropagation();
-                                            if (window.confirm(t('what.features.deleteLeafConfirm', { title: child.title }))) {
-                                              await deleteFeature(child.featureId);
-                                              if (selectedObject?.id === child.id || selectedObject?.featureId === child.featureId) {
-                                                setSelectedObject(null);
-                                              }
-                                            }
-                                          }}
-                                          className="p-1 hover:bg-rose-50 border border-transparent hover:border-rose-100 rounded-md text-slate-400 hover:text-rose-600 transition-all flex items-center justify-center shadow-sm"
-                                          title={t('what.features.deleteLeafBtn')}
-                                        >
-                                          <Trash2 className="w-3 h-3" />
-                                        </button>
-                                        <StatusBadge status={child.status} className="scale-75 origin-right ml-[-8px]" />
-                                      </div>
-                                    </div>
-                                    <div className="text-xs text-slate-500 line-clamp-2 ml-4 leading-relaxed">
-                                      {child.description || t('what.features.noLeafDesc')}
-                                    </div>
-
-                                    {/* Leaf capability rich metadata badges + interactive Modal trigger button */}
-                                    <div className="flex flex-wrap items-center justify-between ml-4 mt-3 pt-2.5 border-t border-slate-100/60 gap-3">
-                                      <div className="flex flex-wrap gap-1.5 text-[10px] font-bold">
-                                        <span className="bg-indigo-50 border border-indigo-100 text-indigo-700 px-2 py-0.5 rounded-md shadow-sm">
-                                          {t('what.features.scenariosCount', { count: capScenarios.length })}
-                                        </span>
-                                        <span className="bg-purple-50 border border-purple-100 text-purple-700 px-2 py-0.5 rounded-md shadow-sm">
-                                          {t('what.features.acCount', { count: capAcCount })}
-                                        </span>
-                                        {capActors.length > 0 ? (
-                                          <span 
-                                            className="bg-blue-50 border border-blue-200 text-blue-700 px-2 py-0.5 rounded-md shadow-sm transition-all"
-                                            title={t('what.features.boundActorsLabel', { names: boundActors.map((a: any) => a.actorName).join(', ') })}
-                                          >
-          {t('what.features.boundActorsCount', { count: capActors.length, names: boundActors.map((a: any) => a.actorName).join(', ') })}
-                                          </span>
-                                        ) : (
-                                          <span className="bg-rose-50 border border-rose-200 text-rose-600 px-2 py-0.5 rounded-md shadow-sm transition-all font-bold">
-          {t('what.features.unboundActors')}
-                                          </span>
-                                        )}
-                                      </div>
-
-                                      {capScenarios.length > 0 ? (
-                                        <button
-                                          type="button"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            setScenarioManagerFeature(child);
-                                          }}
-                                          className="text-[10px] bg-slate-900 hover:bg-indigo-600 text-white font-bold px-2.5 py-1 rounded-lg transition-colors shadow-sm flex items-center gap-1 shrink-0"
-                                        >
-        {t('what.scenarios.title')}
-                                        </button>
-                                      ) : (
-                                        <button
-                                          type="button"
-                                          disabled={isGenerating || isLoading}
-                                          onClick={async (e) => {
-                                            e.stopPropagation();
-                                            await generateScenarios([child.featureId]);
-                                          }}
-                                          className="text-[10px] bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-2.5 py-1 rounded-lg transition-colors shadow-sm flex items-center gap-1.5 shrink-0 disabled:opacity-50"
-                                        >
-                                          {isGenerating ? (
-                                            <RefreshCw className="w-3 h-3 animate-spin text-indigo-200" />
-                                          ) : (
-                                            <Sparkles className="w-3 h-3 text-indigo-200" />
-                                          )}
-                                          {(child.scenarios || []).length > 0 ? t('what.scenarios.regenerateBtn') : t('what.scenarios.generateBtn')}
-                                        </button>
-                                      )}
-                                    </div>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
+                    {rootCapabilities.map(cap => renderCapabilityNode(cap))}
                   </div>
                 </GlassSurface>
 
@@ -1429,17 +1623,11 @@ export function WhatToDo() {
                     className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:bg-white focus:ring-2 focus:ring-indigo-500 text-xs text-slate-800 font-medium cursor-pointer"
                   >
                     <option value="null">{t('what.scenarios.rootOption')}</option>
-                    {(() => {
-                      const dbRoot = (ir?.features || []).find(f => f.parentId === null);
-                      const firstLevelModules = dbRoot 
-                        ? (ir?.features || []).filter(f => f.parentId === dbRoot.featureId)
-                        : [];
-                      return firstLevelModules.map(f => (
-                        <option key={f.featureId} value={f.featureId}>
-                          {t('what.scenarios.rootOptionFormat', { name: f.featureName })}
-                        </option>
-                      ));
-                    })()}
+                    {getFeatureParentOptions(ir as any).map(f => (
+                      <option key={f.featureId} value={f.featureId}>
+                        {t('what.scenarios.parentOptionFormat', { name: f.featureName })}
+                      </option>
+                    ))}
                   </select>
                 </div>
               )}
@@ -1487,7 +1675,9 @@ export function WhatToDo() {
                 </p>
               </div>
               <button 
-                onClick={() => setScenarioManagerFeature(null)}
+                onClick={requestCloseScenarioManager}
+                aria-label={t('what.scenarios.close')}
+                title={t('what.scenarios.close')}
                 className="w-6 h-6 rounded-full hover:bg-slate-200 flex items-center justify-center text-slate-400 hover:text-slate-600 transition-all"
               >
                 <X className="w-3.5 h-3.5" />
@@ -1728,9 +1918,8 @@ export function WhatToDo() {
                           </>
                         )}
 
-                        {/* Acceptance Criteria Section */}
-                        {!isScenarioCollapsed && (
-                          <div className="space-y-2 pt-2 border-t border-slate-200/50">
+                        {/* Acceptance Criteria Section: keep editors mounted while folded */}
+                        <div className={`space-y-2 pt-2 border-t border-slate-200/50 ${isScenarioCollapsed ? 'hidden' : ''}`}>
                             <div className="flex justify-between items-center text-[10px] text-slate-400 font-bold uppercase tracking-wider">
                               <span>{t('what.scenarios.acCountLabel', { count: s.acceptanceCriteria?.length || 0 })}</span>
                               <div className="flex items-center gap-1.5">
@@ -1754,7 +1943,7 @@ export function WhatToDo() {
                                     type="button"
                                     onClick={() => {
                                       setCollapsedAcScenarioIds((prev) => ({ ...prev, [s.scenarioId]: false }));
-                                      setModalAddingAcForScenId(isAddingAc ? null : s.scenarioId);
+                                      requestAddAc(s.scenarioId);
                                     }}
                                     className="p-1 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 border border-transparent hover:border-indigo-100 rounded-md transition-all shadow-sm"
                                     aria-label={isAddingAc ? t('what.scenarios.collapseAcAria') : t('what.scenarios.addAcAria')}
@@ -1768,19 +1957,27 @@ export function WhatToDo() {
                               </div>
                             </div>
 
-                            {!isAcCollapsed && (
-                              <>
+                            <div className={isAcCollapsed ? 'hidden' : undefined}>
                                 {/* Add AC Form using AcInlineEditor */}
                                 {isAddingAc && (
                                   <div className="mt-2.5 animate-in slide-in-from-top-1 duration-150">
                                     <AcInlineEditor
                                       initialContent=""
-                                      onSave={async (content) => {
-                                        if (!content.trim()) return;
-                                        await addAcceptanceCriterion(managedFeatObj.featureId, s.scenarioId, content.trim());
-                                        setModalAddingAcForScenId(null);
+                                      initialModelRevision={currentModelRevision}
+                                      initialProjectId={ir?.projectId || ''}
+                                      initialBranchRef={currentBranchRef}
+                                      dirtyOwner={`what-ac-add:${s.scenarioId}`}
+                                      onSave={async (content, draft) => {
+                                        if (!content.trim()) return { ok: false, basis: null };
+                                        return addAcceptanceCriterion(
+                                          managedFeatObj.featureId,
+                                          s.scenarioId,
+                                          content.trim(),
+                                          draft,
+                                        );
                                       }}
-                                      onCancel={() => setModalAddingAcForScenId(null)}
+                                      onCancel={() => requestCloseAcEditor('add', s.scenarioId)}
+                                      onSaved={() => setModalAddingAcForScenId(null)}
                                     />
                                   </div>
                                 )}
@@ -1796,20 +1993,35 @@ export function WhatToDo() {
                                       const isEditingAc = editingAcId === ac.criterionId;
                                       return isEditingAc ? (
                                         <AcInlineEditor
-                                          key={ac.criterionId}
-                                          initialContent={ac.criterionContent || ''}
-                                          onSave={async (newContent) => {
-                                            if (!newContent.trim()) return;
-                                            await updateAcceptanceCriterion(managedFeatObj.featureId, s.scenarioId, ac.criterionId, newContent.trim());
-                                            setEditingAcId(null);
+                                      key={ac.criterionId}
+                                      initialContent={ac.criterionContent || ''}
+                                          initialLastSeenUpdatedAt={ac.updatedAt}
+                                          initialModelRevision={currentModelRevision}
+                                          initialProjectId={ir?.projectId || ''}
+                                          initialBranchRef={currentBranchRef}
+                                          dirtyOwner={`what-ac:${ac.criterionId}`}
+                                          onSave={async (newContent, draft) => {
+                                            if (!newContent.trim()) return { ok: false, basis: null };
+                                            return updateAcceptanceCriterion(
+                                              managedFeatObj.featureId,
+                                              s.scenarioId,
+                                              ac.criterionId,
+                                              newContent.trim(),
+                                              draft,
+                                            );
                                           }}
-                                          onCancel={() => setEditingAcId(null)}
+                                          onCancel={() => requestCloseAcEditor('edit', ac.criterionId)}
+                                          onSaved={() => setEditingAcId(null)}
                                         />
                                       ) : (
                                         <GherkinVisualRenderer
                                           key={ac.criterionId}
                                           text={ac.criterionContent || ''}
                                           title={t('what.scenarios.acTitlePrefix', { index: acIdx + 1 })}
+                                          onClick={() => setSelectedObject({
+                                            ...ac,
+                                            kind: 'acceptance_criterion',
+                                          })}
                                           statusBadge={
                                             <span className="scale-75 origin-left inline-block">
                                               <InteractiveStatusBadge
@@ -1826,7 +2038,7 @@ export function WhatToDo() {
                                               type="button"
                                               onClick={(e) => {
                                                 e.stopPropagation();
-                                                setEditingAcId(ac.criterionId);
+                                                requestEditAc(ac.criterionId);
                                               }}
                                               className="p-1 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 border border-transparent hover:border-indigo-100 rounded-md transition-all shadow-sm"
                                               title={t('what.scenarios.editAc')}
@@ -1855,10 +2067,8 @@ export function WhatToDo() {
                                     })}
                                   </div>
                                 )}
-                              </>
-                            )}
+                            </div>
                           </div>
-                        )}
                       </div>
                     );
                   })}
@@ -1869,7 +2079,7 @@ export function WhatToDo() {
             {/* Modal Footer */}
             <div className="p-6 pt-4 border-t border-slate-200/50 flex justify-end bg-slate-50/50">
               <button
-                onClick={() => setScenarioManagerFeature(null)}
+                onClick={requestCloseScenarioManager}
                 className="px-5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl shadow-sm transition-all"
               >
                 {t('what.scenarios.confirmClose')}
@@ -1962,6 +2172,40 @@ export function WhatToDo() {
           await requestStageTransition('enter_how', { navigate });
         }}
       />
+
+      {pendingAcExit && (
+        <div
+          className="fixed inset-0 z-[1100] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('versionControl.discardConfirmTitle')}
+        >
+          <div className="w-full max-w-md rounded-3xl border border-slate-200/80 bg-white shadow-2xl overflow-hidden">
+            <div className="p-6 space-y-2 text-left">
+              <h3 className="text-base font-black text-slate-900 tracking-tight">{t('versionControl.discardConfirmTitle')}</h3>
+              <p className="text-xs text-slate-500 font-medium leading-relaxed">{t('what.scenarios.discardAcMessage')}</p>
+            </div>
+            <div className="flex justify-end gap-2.5 border-t border-slate-100 bg-slate-50/60 p-5">
+              <button
+                type="button"
+                onClick={() => setPendingAcExit(null)}
+                className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-slate-600 hover:bg-slate-50 transition-all"
+              >
+                {t('versionControl.discardCancel')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (pendingAcExit) performAcExit(pendingAcExit);
+                }}
+                className="rounded-xl bg-indigo-600 px-5 py-2.5 text-xs font-bold text-white shadow-md hover:bg-indigo-700 transition-all"
+              >
+                {t('what.scenarios.discardAcConfirm')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <RightObjectPanel />
     </div>

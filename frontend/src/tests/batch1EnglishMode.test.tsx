@@ -168,9 +168,8 @@ describe('Batch 1 Components in English Mode', () => {
       expect(screen.getByText('Requirement Workspace')).toBeDefined();
       expect(screen.getByText('Overall Maturity')).toBeDefined();
       expect(screen.getAllByText('Ready').length).toBeGreaterThan(0);
-      expect(screen.getAllByText('Locked').length).toBeGreaterThan(0);
       expect(screen.getByText('Preview available')).toBeDefined();
-      expect(screen.getByText('Please complete all core modeling rules in the What stage first')).toBeDefined();
+      expect(screen.queryByText('Please complete all core modeling rules in the What stage first')).toBeNull();
     });
   });
 

@@ -192,6 +192,8 @@ def serialize_requirement_space(
             "status": str(item.get("status", "") or ""),
             "positive_summary": str(item.get("positive_summary", "") or "") if item.get("positive_summary") is not None else None,
             "negative_summary": str(item.get("negative_summary", "") or "") if item.get("negative_summary") is not None else None,
+            "positive_picture": item.get("positive_picture"),
+            "negative_picture": item.get("negative_picture"),
             "reason": str(item.get("reason", "") or ""),
             "kano_category": str(item.get("kano_category", "") or "") if item.get("kano_category") is not None else None,
             "kano_category_name": str(item.get("kano_category_name", "") or "") if item.get("kano_category_name") is not None else None,

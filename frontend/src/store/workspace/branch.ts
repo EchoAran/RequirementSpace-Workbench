@@ -21,7 +21,9 @@ export const buildBranchSwitchResetState = (version: number): Partial<WorkspaceS
   isGenerating: false,
   isDiagnosing: false,
   editDirty: false,
+  dirtyEditors: {},
   pendingBranchRef: null,
+  lastWriteBasis: null,
 });
 
 export const buildSwitchedBranchState = (
@@ -41,4 +43,6 @@ export const buildSwitchedBranchState = (
   pendingManualAction: null,
   isLoading: false,
   branchRef,
+  lastWriteBasis: null,
+  dirtyEditors: {},
 });

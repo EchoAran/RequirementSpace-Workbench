@@ -11,9 +11,11 @@ class ExplainScope(BaseModel):
 
 
 class ExplainRequest(BaseModel):
-    project_id: str
-    scope: ExplainScope
+    project_id: str | None = None
+    scope: ExplainScope | None = None
     question: str = Field(..., min_length=1)
+    # 零项目直接输入：与工作区加载后的分析核心使用同一提示与模型调用。
+    requirements: str | None = None
 
 
 class ExplainContextSummary(BaseModel):

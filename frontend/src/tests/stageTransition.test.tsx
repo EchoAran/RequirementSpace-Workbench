@@ -179,7 +179,7 @@ describe('Stage Transition Phase 1 Tests', () => {
     expect(useWorkspaceStore.getState().stageTransitionInFlight).toBe(false);
   });
 
-  it('should present Flow as enterable and trigger transition when What is ready to advance', async () => {
+  it('should present Flow as directly enterable without a process transition', async () => {
     // Setup What stage as ready_to_advance
     const ir = useWorkspaceStore.getState().ir;
     ir!.features = [
@@ -227,18 +227,15 @@ describe('Stage Transition Phase 1 Tests', () => {
 
     // Find and click the Flow page link ("怎么运作")
     const flowLink = screen.getByText('怎么运作');
-    expect(flowLink.closest('a')?.className).toContain('cursor-pointer');
     expect(flowLink.closest('a')?.className).not.toContain('cursor-not-allowed');
-    expect(screen.queryByText('可进入')).not.toBeNull();
+    expect(flowLink.closest('a')?.getAttribute('href')).toContain('/flow');
     fireEvent.click(flowLink);
 
-    // Verify it intercepts the click and executes requestStageTransition -> stageTransition
-    await waitFor(() => {
-      expect(workspaceApi.stageTransition).toHaveBeenCalledWith('project-123', { action: 'enter_how', force: false });
-    });
+    // A07: navigation is direct; no process transition is requested by the nav link.
+    expect(workspaceApi.stageTransition).not.toHaveBeenCalled();
   });
 
-  it('should show error toast and prevent navigation when clicking locked Flow link in LeftNav if pre-requisite is NOT ready', async () => {
+  it('should keep Flow directly enterable when What prerequisite is not ready', async () => {
     useWorkspaceStore.setState({
       stageProgress: {
         stages: [
@@ -264,14 +261,15 @@ describe('Stage Transition Phase 1 Tests', () => {
     );
 
     const flowLink = screen.getByText('怎么运作');
-    expect(flowLink.closest('a')?.className).toContain('cursor-not-allowed');
+    expect(flowLink.closest('a')?.className).not.toContain('cursor-not-allowed');
+    expect(flowLink.closest('a')?.getAttribute('href')).toContain('/flow');
     fireEvent.click(flowLink);
 
     // Since it's not ready, it should not trigger stageTransition
     expect(workspaceApi.stageTransition).not.toHaveBeenCalled();
 
     // Verify error toast was set in the store
-    expect(useWorkspaceStore.getState().error).toContain('需先补齐 What 阶段');
+    expect(useWorkspaceStore.getState().error).toBeNull();
   });
 
 

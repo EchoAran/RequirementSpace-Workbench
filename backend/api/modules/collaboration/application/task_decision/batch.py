@@ -1,6 +1,14 @@
 from backend.application.errors import ApplicationError
 from backend.database.model import ConfirmationStatus
 
+from ..confirmation_binding import (
+    complete_batch_task_decision,
+    load_node_by_identity,
+)
+from ..confirmation_fingerprint import (
+    build_fingerprint,
+    load_node_by_physical_id,
+)
 from .common import (
     _add_decision_notification,
     _record_task_decision,
@@ -12,33 +20,104 @@ async def _collect_batch_targets(session, task, snapshot_service):
     targets_to_update = []
     for target in task.targets:
         node_kind = target["node_kind"]
-        node_id = target["node_id"]
-        try:
-            snapshot = await snapshot_service.get_snapshot_and_hash(
+        workspace_id = target.get("workspace_id") or getattr(
+            task, "workspace_id", None
+        )
+        logical_uuid = target.get("logical_uuid") or getattr(
+            task, "target_logical_uuid", None
+        )
+        if workspace_id is None and not logical_uuid:
+            try:
+                snapshot = await snapshot_service.get_snapshot_and_hash(
+                    session, node_kind, int(target["node_id"])
+                )
+            except (LookupError, ValueError):
+                mismatches.append(
+                    {
+                        "node_kind": node_kind,
+                        "node_id": target.get("node_id"),
+                        "reason": "deleted",
+                    }
+                )
+                continue
+            if snapshot["hash"] != target["hash"]:
+                mismatches.append(
+                    {
+                        "node_kind": node_kind,
+                        "node_id": target.get("node_id"),
+                        "reason": "content_changed",
+                    }
+                )
+            else:
+                targets_to_update.append(
+                    {
+                        "node": snapshot["node"],
+                        "kind": node_kind,
+                        "node_id": target.get("node_id"),
+                        "logical_uuid": getattr(
+                            snapshot["node"], "logical_uuid", None
+                        ),
+                        "projection": snapshot.get("snapshot", {}),
+                        "content_hash": snapshot["hash"],
+                    }
+                )
+            continue
+
+        node = None
+        if workspace_id is not None and logical_uuid:
+            node = await load_node_by_identity(
                 session,
-                node_kind,
-                node_id,
+                project_id=task.project_id,
+                kind=node_kind,
+                workspace_id=workspace_id,
+                logical_uuid=logical_uuid,
+                node_id=target.get("node_id"),
             )
-        except (LookupError, ValueError):
+        if node is None and workspace_id is not None and target.get("node_id"):
+            node = await load_node_by_identity(
+                session,
+                project_id=task.project_id,
+                kind=node_kind,
+                workspace_id=workspace_id,
+                node_id=int(target["node_id"]),
+            )
+        if node is None and target.get("node_id"):
+            node = await load_node_by_physical_id(
+                session,
+                project_id=task.project_id,
+                kind=node_kind,
+                node_id=int(target["node_id"]),
+            )
+        if node is None:
             mismatches.append(
                 {
                     "node_kind": node_kind,
-                    "node_id": node_id,
+                    "node_id": target.get("node_id"),
                     "reason": "deleted",
                 }
             )
             continue
-        if snapshot["hash"] != target["hash"]:
+        projection, current_hash = await build_fingerprint(
+            session, node_kind, node
+        )
+        if current_hash != target["hash"]:
             mismatches.append(
                 {
                     "node_kind": node_kind,
-                    "node_id": node_id,
+                    "node_id": target.get("node_id"),
                     "reason": "content_changed",
                 }
             )
         else:
             targets_to_update.append(
-                (snapshot["node"], node_kind, node_id)
+                {
+                    "node": node,
+                    "kind": node_kind,
+                    "node_id": target.get("node_id"),
+                    "logical_uuid": node.logical_uuid,
+                    "projection": projection,
+                    "content_hash": current_hash,
+                }
             )
     return mismatches, targets_to_update
 
@@ -56,6 +135,9 @@ async def _supersede_changed_batch(
     task.completed_at = now()
     task.decision_note = (
         note or "批量任务中部分节点内容已变更，自动失效"
+    )
+    task.decision_source = (
+        getattr(task, "decision_source", None) or "superseded"
     )
     await audit_service.record(
         session=session,
@@ -123,7 +205,7 @@ async def _apply_batch_node_decision(
     session,
     project_id: int,
     task,
-    targets_to_update: list[tuple],
+    targets_to_update: list[dict],
     decision: str,
 ) -> None:
     if decision == "approve":
@@ -132,15 +214,15 @@ async def _apply_batch_node_decision(
     else:
         new_status = ConfirmationStatus.NEEDS_CONFIRMATION.value
         reason = "批量确认任务驳回"
-    for node, node_kind, node_id in targets_to_update:
+    for target in targets_to_update:
         await _record_batch_status_change(
             audit_service,
             session,
             project_id,
             task,
-            node,
-            node_kind,
-            node_id,
+            target["node"],
+            target["kind"],
+            target["node_id"],
             new_status,
             reason,
             decision == "approve",
@@ -158,6 +240,7 @@ async def decide_batch_task(
     audit_service,
     snapshot_service,
     now,
+    user_id: int,
 ):
     mismatches, targets_to_update = await _collect_batch_targets(
         session,
@@ -174,32 +257,16 @@ async def decide_batch_task(
             audit_service,
             now,
         )
-
     task.completed_at = now()
     task.decision_note = note
-    acted_as_admin = not is_assignee and is_admin_or_owner
-    if decision == "approve":
-        task.status = "done"
-        action_type = "task_approved"
-    elif decision == "reject":
-        task.status = "rejected"
-        action_type = "task_rejected"
-    else:
+    if decision not in ("approve", "reject"):
         raise ApplicationError(
             "invalid_task_decision",
             400,
             detail="Invalid decision. Must be approve or reject.",
         )
+    acted_as_admin = not is_assignee and is_admin_or_owner
 
-    await _record_task_decision(
-        audit_service,
-        session,
-        project_id,
-        task,
-        action_type,
-        acted_as_admin,
-        note,
-    )
     await _apply_batch_node_decision(
         audit_service,
         session,
@@ -207,6 +274,29 @@ async def decide_batch_task(
         task,
         targets_to_update,
         decision,
+    )
+    workspace_id = getattr(task, "workspace_id", None) or (
+        targets_to_update[0]["node"].workspace_id if targets_to_update else None
+    )
+    await complete_batch_task_decision(
+        session,
+        task=task,
+        project_id=project_id,
+        workspace_id=workspace_id,
+        targets=targets_to_update,
+        user_id=user_id,
+        decision=decision,
+        note=note,
+        acted_as_admin=acted_as_admin,
+    )
+    await _record_task_decision(
+        audit_service,
+        session,
+        project_id,
+        task,
+        "task_approved" if decision == "approve" else "task_rejected",
+        acted_as_admin,
+        note,
     )
     _add_decision_notification(
         session,

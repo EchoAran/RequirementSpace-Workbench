@@ -101,7 +101,7 @@ describe('Phase 3 StageProgress Unified State Tests', () => {
     expect(useWorkspaceStore.getState().stageProgress).toEqual(mockProgress);
   });
 
-  it('should prevent navigation and show error toast when clicking locked stage in LeftNav using stageProgress failed checks', async () => {
+  it('should keep Flow navigation direct even when stage progress is blocked or locked', async () => {
     const mockProgress = {
       projectId: 'project-123',
       stages: [
@@ -145,7 +145,7 @@ describe('Phase 3 StageProgress Unified State Tests', () => {
     await act(async () => fireEvent.click(flowLink));
 
     // LeftNav onClick reads stageProgress, detects that 'how' is locked, and reads What stage failedChecks.
-    expect(useWorkspaceStore.getState().error).toBe('项目尚未有参与者。');
+    expect(useWorkspaceStore.getState().error).toBeNull();
   });
 
   it('should render the backend next_action finding in Overview and trigger it when clicked', async () => {

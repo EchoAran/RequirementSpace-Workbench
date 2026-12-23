@@ -20,6 +20,16 @@ async def load_generation_project(session, project_id: int):
     return project
 
 
+async def load_generation_project_public_id(session, project_id: int) -> str:
+    """生成结果的公开响应使用项目 public_id；草稿载荷仍保存写库主键。"""
+    public_id = await session.scalar(
+        select(ProjectModel.public_id).where(ProjectModel.id == project_id)
+    )
+    if public_id is None:
+        raise ValueError("project_not_found")
+    return str(public_id)
+
+
 async def load_generation_actors(session, project_id: int, workspace_id: int) -> list:
 
     stmt = select(ActorModel).where(ActorModel.project_id == project_id)

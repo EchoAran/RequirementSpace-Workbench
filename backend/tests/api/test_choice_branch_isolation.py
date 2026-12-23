@@ -28,8 +28,11 @@ async def branch_client(monkeypatch):
         project = ProjectModel(id=1, public_id="project", name="Project", description="", user_requirements="", owner_user_id=1)
         session.add(project)
         await session.flush()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
         for index, name in enumerate(["main", "test", "other"], 1):
-            session.add(RequirementBranchModel(id=index, project_id=1, name=name, is_protected=name == "main", created_by_user_id=1))
+            session.add(RequirementBranchModel(id=index, project_id=1, name=name, is_protected=name == "main", created_by_user_id=1, responsible_user_id=1))
             await session.flush()
             session.add(BranchWorkspaceModel(id=index, project_id=1, branch_id=index))
         await session.flush()

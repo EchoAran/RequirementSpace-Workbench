@@ -75,13 +75,13 @@ async def test_perception_background_job_restores_captured_llm_context(monkeypat
     )
     observed = []
 
-    async def capture(_job_id):
-        observed.append(current_llm_context.get())
+    async def capture(_job_id, _run_token=None):
+        observed.append((current_llm_context.get(), _run_token))
 
     monkeypatch.setattr(executor, "_run_perception_job", capture)
-    await executor.run_perception_job(1, context)
+    await executor.run_perception_job(1, context, "run-token")
 
-    assert observed == [context]
+    assert observed == [(context, "run-token")]
     assert current_llm_context.get() is None
 
 
@@ -103,4 +103,4 @@ async def test_perception_scheduler_passes_current_llm_context():
     finally:
         current_llm_context.reset(token)
 
-    assert background_tasks.tasks[0].args == (7, context)
+    assert background_tasks.tasks[0].args == (7, context, None)

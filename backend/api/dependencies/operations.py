@@ -23,7 +23,6 @@ from backend.application.operations import (
     OperationReplay,
     OperationState,
     apply_action_authorization,
-    register_action_authorizer,
     attach_operation,
     compute_request_hash,
     replay_if_recorded,
@@ -127,11 +126,56 @@ async def prepare_operation(
             "path": {key: value for key, value in request.path_params.items()},
             "query": _query_inputs(request),
             "body": body,
+            "actor_user_id": user_id,
+            "idempotency_key": operation.idempotency_key,
         }
         inputs["payload"] = action.business_payload(inputs)
+        if action.expected_revision_from_body:
+            raw_body = inputs.get("body")
+            raw_revision = (
+                raw_body.get("expected_model_revision")
+                if isinstance(raw_body, dict)
+                else None
+            )
+            if raw_revision is not None:
+                if isinstance(raw_revision, bool):
+                    raise ApplicationError(
+                        "invalid_model_revision",
+                        400,
+                        detail="expected_model_revision must be an integer",
+                    )
+                try:
+                    body_revision = int(raw_revision)
+                except (TypeError, ValueError) as error:
+                    raise ApplicationError(
+                        "invalid_model_revision",
+                        400,
+                        detail="expected_model_revision must be an integer",
+                    ) from error
+                if body_revision < 1:
+                    raise ApplicationError(
+                        "invalid_model_revision",
+                        400,
+                        detail="expected_model_revision must be positive",
+                    )
+                if (
+                    operation.expected_model_revision is not None
+                    and operation.expected_model_revision != body_revision
+                ):
+                    raise ApplicationError(
+                        "expected_model_revision_conflict",
+                        400,
+                        detail={
+                            "code": "expected_model_revision_conflict",
+                            "header": operation.expected_model_revision,
+                            "body": body_revision,
+                        },
+                    )
+                operation.expected_model_revision = body_revision
         target = await action.resolve(session, user_id, inputs)
         operation.operation_id = action.operation_id
         operation.write_basis = action.write_basis
+        operation.response_model = action.response_model
         operation.payload = inputs["payload"]
         operation.resource_scope = target.resource_scope
         operation.scope_resolved = True
@@ -145,7 +189,11 @@ async def prepare_operation(
             operation.expected_model_revision,
         )
         # 与 prepare_application_operation 调用同一份当前授权，且在回放之前。
-        await apply_action_authorization(session, action.operation_id, target, user_id)
+        operation.resource_alias = target.identity_alias
+        operation.resource_owner_user_id = target.owner_user_id
+        await apply_action_authorization(
+            session, action.operation_id, target, user_id, operation
+        )
     else:
         operation.operation_id = f"{request.method.lower()}.{route_name}"
         if operation.idempotency_key is not None:

@@ -44,7 +44,10 @@ async def test_load_scope_generation_context_preserves_scope_and_tree():
         )
         session.add(project)
         await session.flush()
-        branch = RequirementBranchModel(project_id=project.id, name="test-characterization")
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
+        branch = RequirementBranchModel(project_id=project.id, responsible_user_id=1, name="test-characterization")
         session.add(branch)
         await session.flush()
         workspace = BranchWorkspaceModel(project_id=project.id, branch_id=branch.id,

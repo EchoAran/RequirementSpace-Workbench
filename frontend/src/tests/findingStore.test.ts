@@ -329,30 +329,40 @@ describe('useWorkspaceStore - Finding Integration', () => {
         isDiagnosing: false,
       });
       vi.mocked(workspaceApi.rediagnoseNextSuggestion).mockResolvedValueOnce({
-        suggestion: { code: 'ACTOR_PERCEPTION_RUNNING', status: 'running' },
+        suggestion: {
+          code: 'ACTOR_PERCEPTION_RUNNING',
+          status: 'running',
+          action: { execution_ref: 'exec-ref-1' },
+        },
       });
       vi.mocked(workspaceApi.getRediagnoseStatus)
         .mockResolvedValueOnce({
           suggestion: { code: 'FEATURE_PERCEPTION_RUNNING', status: 'running' },
         })
         .mockResolvedValueOnce({
+          suggestion: { code: 'SCENARIO_PERCEPTION_RUNNING', status: 'running' },
+        })
+        .mockResolvedValueOnce({
           suggestion: {
-            sourceType: 'predefined',
-            code: 'ENTER_HOW',
+            sourceType: 'perception_slot',
+            code: 'FEATURE_SLOT',
             status: 'ready',
+            description: 'FEATURE result',
           },
         });
       vi.spyOn(useWorkspaceStore.getState(), 'refreshWorkspace').mockResolvedValueOnce(undefined);
 
       const diagnosis = useWorkspaceStore.getState().runDiagnosis('what');
-      await vi.advanceTimersByTimeAsync(4000);
+      await vi.advanceTimersByTimeAsync(6000);
       await diagnosis;
 
-      expect(workspaceApi.getRediagnoseStatus).toHaveBeenCalledTimes(2);
-      expect(workspaceApi.getRediagnoseStatus).toHaveBeenNthCalledWith(1, 'project-123', 'what');
+      expect(workspaceApi.getRediagnoseStatus).toHaveBeenCalledTimes(3);
+      expect(workspaceApi.getRediagnoseStatus).toHaveBeenNthCalledWith(
+        1, 'project-123', 'what', undefined, 'exec-ref-1'
+      );
       expect(workspaceApi.getNextSuggestion).not.toHaveBeenCalled();
       expect(useWorkspaceStore.getState().isDiagnosing).toBe(false);
-      expect(useWorkspaceStore.getState().lastActionMessageToken).toBe('store.finding.noSuggestions');
+      expect(useWorkspaceStore.getState().lastActionMessageToken).toBe('store.finding.fixSuggestionsRegenerated');
     } finally {
       vi.useRealTimers();
     }

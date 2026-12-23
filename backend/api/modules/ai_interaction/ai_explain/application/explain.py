@@ -57,23 +57,21 @@ class AIExplainService:
             lambda s: resolve_branch_context(s, project_id, branch_name)
         )
 
-        from backend.core.prompt_resolver import get_content_locale, resolve_prompt
+        from backend.core.prompt_resolver import get_content_locale
         locale = get_content_locale()
         scope_kind, context_text, scope_label, objects_loaded = (
             await self._load_scope_context(project_id, scope, db_session, workspace.id)
         )
         context_text = localize_ai_explain_context(context_text, locale)
-        raw_prompt = resolve_prompt("explain", locale)
-        default_reqs = localized_message("ai_explain_no_requirements")
-        system_prompt = raw_prompt.format(
+        system_prompt = self._build_system_prompt(
             project_name=project.name,
-            user_requirements=workspace.user_requirements or default_reqs,
+            user_requirements=workspace.user_requirements,
             scope_label=scope_label,
-            context_text=context_text
+            context_text=context_text,
+            locale=locale,
         )
-        system_prompt += "\n\n" + AI_USER_TEXT_INSTRUCTION
         answer = await self._call_explain_llm(
-            project,
+            project.name,
             scope,
             question,
             system_prompt=system_prompt,
@@ -104,6 +102,77 @@ class AIExplainService:
                 "objects_loaded": objects_loaded,
             },
         }
+
+    async def explain_inline(self, *, requirements: str, question: str) -> dict:
+        """零项目直接输入分析：只返回解释结果，不读取或创建任何业务资源。"""
+        start_time = time.perf_counter()
+        if not question or not question.strip():
+            raise ValueError("empty_question")
+        if not requirements or not requirements.strip():
+            raise ValueError("empty_requirements")
+
+        from backend.core.prompt_resolver import get_content_locale
+        locale = get_content_locale()
+        context_text = requirements
+        scope_label = "inline requirements"
+        system_prompt = self._build_system_prompt(
+            project_name="",
+            user_requirements=requirements,
+            scope_label=scope_label,
+            context_text=context_text,
+            locale=locale,
+        )
+        answer = await self._call_explain_llm(
+            "",
+            {"kind": "inline"},
+            question,
+            system_prompt=system_prompt,
+            context_text=context_text,
+            project_id=None,
+            user_requirements=requirements,
+            started=start_time,
+        )
+        log_event(
+            logger,
+            logging.INFO,
+            "domain",
+            AI_EXPLAIN_COMPLETED,
+            "AI explain completed",
+            project_id=None,
+            target_type="inline",
+            target_id=None,
+            duration_ms=int((time.perf_counter() - start_time) * 1000),
+            scope_kind="inline",
+            object_count=1,
+        )
+        return {
+            "answer": format_ai_user_text(answer or "") or "抱歉，我暂时无法回答这个问题。",
+            "context_summary": {
+                "scope_label": scope_label,
+                "objects_loaded": ["requirements"],
+            },
+        }
+
+    @staticmethod
+    def _build_system_prompt(
+        *,
+        project_name: str,
+        user_requirements: str | None,
+        scope_label: str,
+        context_text: str,
+        locale: str,
+    ) -> str:
+        from backend.core.prompt_resolver import resolve_prompt
+
+        raw_prompt = resolve_prompt("explain", locale)
+        default_reqs = localized_message("ai_explain_no_requirements")
+        system_prompt = raw_prompt.format(
+            project_name=project_name,
+            user_requirements=user_requirements or default_reqs,
+            scope_label=scope_label,
+            context_text=context_text,
+        )
+        return system_prompt + "\n\n" + AI_USER_TEXT_INSTRUCTION
 
     async def _load_scope_context(
         self,
@@ -156,13 +225,13 @@ class AIExplainService:
 
     async def _call_explain_llm(
         self,
-        project,
+        project_name: str,
         scope: dict,
         question: str,
         *,
         system_prompt: str,
         context_text: str,
-        project_id: int,
+        project_id: int | None,
         user_requirements: str,
         started: float,
     ):
@@ -174,7 +243,7 @@ class AIExplainService:
                     {"role": "user", "content": question},
                 ],
                 protected_inputs=collect_protected_texts(
-                    project.name,
+                    project_name,
                     user_requirements,
                     context_text,
                     question,

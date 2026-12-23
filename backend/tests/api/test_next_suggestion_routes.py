@@ -91,6 +91,9 @@ async def client_with_auth(test_db):
         )
         session.add(project)
         await session.flush()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
         # New-world invariant: diagnosis reads resolve the main workspace.
         await session.run_sync(lambda s: create_initial_workspace(s, project))
         await session.commit()
@@ -160,7 +163,7 @@ def test_rediagnose_next_suggestion_contract(client_with_auth):
     assert res_data["stage"] == "what"
 
 
-def test_rediagnose_status_continues_perception_chain(client_with_auth, monkeypatch):
+def test_rediagnose_status_reads_existing_progress_without_scheduling(client_with_auth, monkeypatch):
     client, project_id, db_project_id = client_with_auth
     status_mock = AsyncMock(return_value={
         "project_id": project_id,
@@ -177,7 +180,7 @@ def test_rediagnose_status_continues_perception_chain(client_with_auth, monkeypa
     })
     monkeypatch.setattr(
         next_suggestion_routes.next_suggestion_service,
-        "get_next_suggestion",
+        "get_rediagnose_status",
         status_mock,
     )
 
@@ -189,7 +192,7 @@ def test_rediagnose_status_continues_perception_chain(client_with_auth, monkeypa
     assert resp.json()["projectId"] == project_id
     assert resp.json()["projectId"] != str(db_project_id)
     assert resp.json()["suggestion"]["code"] == "FEATURE_PERCEPTION_RUNNING"
-    assert status_mock.await_args.kwargs["include_perception"] is True
+    assert "workspace_id" in status_mock.await_args.kwargs
 
 
 def test_start_next_suggestion_endpoint_removed(client_with_auth):

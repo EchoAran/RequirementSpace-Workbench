@@ -155,7 +155,7 @@ describe('WorkspaceStore Read-Only Barrier & Fail-Closed Logic', () => {
     });
 
     it('commitShadowDraft is blocked', async () => {
-      await useWorkspaceStore.getState().commitShadowDraft('shadow-1');
+      await useWorkspaceStore.getState().commitShadowDraft('shadow-1', 'feature/x');
       expect(workspaceApi.commitShadowDraft).not.toHaveBeenCalled();
       expect(useWorkspaceStore.getState().error).toBe('versionControl.readOnlyToast');
     });

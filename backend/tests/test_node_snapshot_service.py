@@ -36,6 +36,9 @@ async def test_flow_refinement_choice_snapshot_uses_logical_workspace_identity(
         project = ProjectModel(name="Refinement", owner_user_id=1)
         session.add(project)
         await session.flush()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
         group = ChoiceGroupModel(
             project_id=project.id,
             generation_type="flow_refinement",
@@ -94,6 +97,10 @@ async def test_node_snapshot_semantic_hashing(test_db):
             user_requirements="Initial reqs"
         )
         session.add(project)
+        await session.commit()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
         await session.commit()
         project_id = project.id
 
@@ -415,6 +422,10 @@ async def test_node_optimistic_locking(test_db):
             user_requirements="Initial requirements text"
         )
         session.add(project)
+        await session.commit()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
         await session.commit()
         project_id = project.id
 

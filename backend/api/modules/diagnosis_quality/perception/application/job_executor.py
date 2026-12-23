@@ -73,6 +73,7 @@ from backend.schemas import (
 )
 
 logger = get_logger(__name__)
+_chain_tasks: set[asyncio.Task] = set()
 
 
 class PerceptionJobExecutor:
@@ -81,6 +82,7 @@ class PerceptionJobExecutor:
         background_tasks: BackgroundTaskScheduler,
         session,
         job_id: int,
+        run_token: str | None = None,
     ) -> None:
         await session.commit()
         llm_context = current_llm_context.get()
@@ -88,6 +90,7 @@ class PerceptionJobExecutor:
             self.run_perception_job,
             job_id,
             llm_context,
+            run_token,
         )
 
     @staticmethod
@@ -114,20 +117,158 @@ class PerceptionJobExecutor:
         result = await session.execute(stmt)
         return result.scalars().first()
 
+    @staticmethod
+    async def _load_latest_stage_job(
+        project_id: int,
+        stage: str,
+        session,
+        workspace_id: int,
+    ):
+        from backend.database.model import PerceptionJobModel
+
+        stmt = (
+            select(PerceptionJobModel)
+            .where(
+                PerceptionJobModel.project_id == project_id,
+                PerceptionJobModel.stage == stage,
+                PerceptionJobModel.workspace_id == workspace_id,
+            )
+            .order_by(PerceptionJobModel.id.desc())
+        )
+        result = await session.execute(stmt)
+        return result.scalars().first()
+
+    @staticmethod
+    async def _load_execution_job(
+        project_id: int,
+        stage: str,
+        session,
+        workspace_id: int,
+        execution_ref: str,
+    ):
+        from backend.database.model import PerceptionJobModel
+
+        stmt = (
+            select(PerceptionJobModel)
+            .where(
+                PerceptionJobModel.project_id == project_id,
+                PerceptionJobModel.stage == stage,
+                PerceptionJobModel.workspace_id == workspace_id,
+            )
+            .order_by(PerceptionJobModel.id.desc())
+        )
+        result = await session.execute(stmt)
+        jobs = [
+            job
+            for job in result.scalars().all()
+            if (job.input_basis_json or {}).get("_execution_ref") == execution_ref
+        ]
+        if not jobs:
+            return None
+
+        priority = {
+            PerceptionJobStatus.RUNNING.value: 0,
+            PerceptionJobStatus.STALE.value: 1,
+            PerceptionJobStatus.FAILED.value: 2,
+            PerceptionJobStatus.DONE_WITH_SLOT.value: 3,
+            PerceptionJobStatus.DONE_EMPTY.value: 4,
+        }
+
+        def sort_key(job):
+            updated = (
+                job.updated_at.timestamp()
+                if getattr(job, "updated_at", None) is not None
+                else 0
+            )
+            return (
+                priority.get(job.status, 5),
+                -updated,
+                -job.id,
+            )
+
+        return sorted(jobs, key=sort_key)[0]
+
     async def run_perception_job(
         self,
         job_id: int,
         llm_context: LLMRequestContext | None = None,
+        run_token: str | None = None,
     ) -> None:
         context_token = current_llm_context.set(llm_context) if llm_context else None
         web_token = is_web_request_ctx.set(True) if llm_context else None
         try:
-            await self._run_perception_job(job_id)
+            await self._run_perception_job(job_id, run_token)
         finally:
             if web_token is not None:
                 is_web_request_ctx.reset(web_token)
             if context_token is not None:
                 current_llm_context.reset(context_token)
+
+    @staticmethod
+    def _run_token_matches(job, run_token: str | None) -> bool:
+        if run_token is None:
+            return True
+        return (job.input_basis_json or {}).get("_run_token") == run_token
+
+    @staticmethod
+    async def _execution_valid(job, session) -> bool:
+        execution_ref = (getattr(job, "input_basis_json", None) or {}).get(
+            "_execution_ref"
+        )
+        if not execution_ref:
+            return True
+        from backend.database.model import PerceptionJobModel
+
+        stmt = select(PerceptionJobModel).where(
+            PerceptionJobModel.project_id == job.project_id,
+            PerceptionJobModel.workspace_id == job.workspace_id,
+            PerceptionJobModel.status == PerceptionJobStatus.STALE.value,
+        )
+        result = await session.execute(stmt)
+        for other in result.scalars().all():
+            if (other.input_basis_json or {}).get("_execution_ref") == execution_ref:
+                return False
+        return True
+
+    @staticmethod
+    async def _execution_invalidated(
+        project_id: int,
+        stage: str,
+        session,
+        workspace_id: int,
+        execution_ref: str,
+    ) -> bool:
+        from backend.database.model import PerceptionJobModel
+
+        stmt = select(PerceptionJobModel).where(
+            PerceptionJobModel.project_id == project_id,
+            PerceptionJobModel.stage == stage,
+            PerceptionJobModel.workspace_id == workspace_id,
+        )
+        result = await session.execute(stmt)
+        for job in result.scalars().all():
+            basis = job.input_basis_json or {}
+            if job.status == PerceptionJobStatus.STALE.value and (
+                basis.get("_execution_ref") == execution_ref
+            ):
+                return True
+            if execution_ref in (basis.get("_superseded_execution_refs") or []):
+                return True
+        return False
+
+    @staticmethod
+    async def _mark_execution_invalidated(job, session) -> None:
+        if job.status == PerceptionJobStatus.RUNNING.value:
+            job.status = PerceptionJobStatus.STALE.value
+            await session.commit()
+
+    @staticmethod
+    def _run_owns(job, run_token: str | None) -> bool:
+        if not PerceptionJobExecutor._run_token_matches(job, run_token):
+            return False
+        if run_token is None:
+            return True
+        return job.status == PerceptionJobStatus.RUNNING.value
 
     @staticmethod
     def _log_job_completed(job, start_time: float) -> None:
@@ -163,7 +304,53 @@ class PerceptionJobExecutor:
                 )
 
     @staticmethod
-    async def _mark_job_stale(job, session, start_time: float) -> None:
+    async def _requestor_allowed(job, session) -> bool:
+        triggered_by = getattr(job, "triggered_by_user_id", None)
+        if triggered_by is None:
+            return True
+        from backend.database.model import (
+            OAuthConnectionModel,
+            ProjectMemberModel,
+            ProjectModel,
+            UserModel,
+        )
+
+        basis = job.input_basis_json or {}
+        connection_id = basis.get("_requested_by_connection_id")
+        if connection_id is not None:
+            connection = await session.get(OAuthConnectionModel, connection_id)
+            if (
+                connection is None
+                or connection.revoked_at is not None
+                or connection.user_id != triggered_by
+            ):
+                return False
+        requestor = await session.get(UserModel, triggered_by)
+        if requestor is None or not requestor.is_active:
+            return False
+        project = await session.get(ProjectModel, job.project_id)
+        if project is not None and project.owner_user_id == triggered_by:
+            return True
+        member = await session.scalar(
+            select(ProjectMemberModel).where(
+                ProjectMemberModel.project_id == job.project_id,
+                ProjectMemberModel.user_id == triggered_by,
+                ProjectMemberModel.status == "active",
+            )
+        )
+        return member is not None and member.role in ("owner", "admin", "editor")
+
+    @staticmethod
+    async def _mark_job_stale(
+        job,
+        session,
+        start_time: float,
+        run_token: str | None = None,
+    ) -> None:
+        if not PerceptionJobExecutor._run_owns(job, run_token):
+            return
+        if not await PerceptionJobExecutor._execution_valid(job, session):
+            return
         job.status = PerceptionJobStatus.STALE.value
         await session.commit()
         PerceptionJobExecutor._log_job_completed(job, start_time)
@@ -173,7 +360,18 @@ class PerceptionJobExecutor:
         job,
         session,
         start_time: float,
-    ) -> None:
+        run_token: str | None = None,
+    ) -> bool:
+        if not self._run_owns(job, run_token):
+            return False
+        if not await self._execution_valid(job, session):
+            return False
+        if not await self._requestor_allowed(job, session):
+            job.status = PerceptionJobStatus.FAILED.value
+            job.error_message = "requestor_revoked"
+            job.result_slot_payload = None
+            await session.commit()
+            return False
         job.status = PerceptionJobStatus.DONE_EMPTY.value
         job.result_slot_payload = None
         await self._delete_slot_for_job(
@@ -181,8 +379,65 @@ class PerceptionJobExecutor:
             job_id=job.id,
             session=session,
         )
-        await session.commit()
+        if hasattr(session, "flush"):
+            await session.flush()
         self._log_job_completed(job, start_time)
+        return True
+
+    async def _continue_perception_chain(
+        self,
+        job,
+        run_token: str,
+        session,
+    ) -> None:
+        """空结果后的显式诊断链：复用本次授权继续下一感知器。"""
+        if not self._run_token_matches(job, run_token):
+            return
+        if not await self._execution_valid(job, session):
+            return
+        from backend.api.modules.diagnosis_quality.perception.application.job import (
+            PerceptionJobService,
+        )
+        from backend.core.actor_context import ActorContext, set_actor
+        from backend.database.model import ProjectModel
+
+        class TaskScheduler:
+            def add_task(self, func, *args, **kwargs):
+                task = asyncio.create_task(func(*args, **kwargs))
+                _chain_tasks.add(task)
+                task.add_done_callback(_chain_tasks.discard)
+
+        project = await session.get(ProjectModel, job.project_id)
+        if project is None:
+            return
+        basis = job.input_basis_json or {}
+        session.info["delegated_connection_id"] = basis.get(
+            "_requested_by_connection_id"
+        )
+        session.info["perception_execution_ref"] = basis.get("_execution_ref")
+        actor = (
+            ActorContext.user(job.triggered_by_user_id)
+            if job.triggered_by_user_id is not None
+            else ActorContext.system()
+        )
+        service = PerceptionJobService()
+        with set_actor(actor):
+            if job.stage == "what":
+                await service.get_next_what_suggestion(
+                    project_id=job.project_id,
+                    session=session,
+                    workspace_id=job.workspace_id,
+                    background_tasks=TaskScheduler(),
+                    public_project_id=project.public_id,
+                )
+            elif job.stage == "how":
+                await service.get_next_how_suggestion(
+                    project_id=job.project_id,
+                    session=session,
+                    workspace_id=job.workspace_id,
+                    background_tasks=TaskScheduler(),
+                    public_project_id=project.public_id,
+                )
 
     @staticmethod
     async def _write_perception_slot(
@@ -220,7 +475,18 @@ class PerceptionJobExecutor:
         description: str,
         session,
         start_time: float,
+        run_token: str | None = None,
     ) -> None:
+        if not self._run_owns(job, run_token):
+            return
+        if not await self._execution_valid(job, session):
+            return
+        if not await self._requestor_allowed(job, session):
+            job.status = PerceptionJobStatus.FAILED.value
+            job.error_message = "requestor_revoked"
+            job.result_slot_payload = None
+            await session.commit()
+            return
         result_kind_code = self._resolve_result_perception_kind(
             job.perception_kind,
             raw,
@@ -248,13 +514,17 @@ class PerceptionJobExecutor:
         error: Exception,
         session,
         start_time: float,
+        run_token: str | None = None,
     ) -> None:
         await session.rollback()
         job = await self._load_job_with_retry(
             job_id=job_id,
             session=session,
         )
-        if job is None:
+        if job is None or not self._run_owns(job, run_token):
+            return
+        if not await self._execution_valid(job, session):
+            await self._mark_execution_invalidated(job, session)
             return
         job.status = PerceptionJobStatus.FAILED.value
         job.error_message = f"{type(error).__name__}: {error}"
@@ -292,39 +562,47 @@ class PerceptionJobExecutor:
                 perception_kind=job.perception_kind,
             )
 
-    async def _run_perception_job(self, job_id: int) -> None:
-        async with AsyncSessionLocal() as session:
-            job = await self._load_job_with_retry(
-                job_id=job_id,
-                session=session,
-            )
-
-            if job is None:
-                return
-
-            start_time = time.perf_counter()
-            log_event(
-                logger,
-                logging.INFO,
-                "domain",
-                PERCEPTION_JOB_STARTED,
-                "Perception job started",
-                project_id=job.project_id,
-                stage=job.stage,
-                target_type=job.target_type,
-                target_id=job.target_id,
-                perception_kind=job.perception_kind,
-            )
-            if job.stage == "how":
-                emit_how_lifecycle_event(
-                    HOW_PERCEPTION_STARTED,
-                    capability="how_perception",
+    async def _run_perception_job(
+        self,
+        job_id: int,
+        run_token: str | None = None,
+    ) -> None:
+        start_time = time.perf_counter()
+        context = None
+        raw = None
+        description = None
+        try:
+            # Short read transaction: load current input, then release before model compute.
+            async with AsyncSessionLocal() as session:
+                job = await self._load_job_with_retry(
+                    job_id=job_id,
+                    session=session,
+                )
+                if job is None or not self._run_owns(job, run_token):
+                    return
+                if not await self._execution_valid(job, session):
+                    await self._mark_execution_invalidated(job, session)
+                    return
+                log_event(
+                    logger,
+                    logging.INFO,
+                    "domain",
+                    PERCEPTION_JOB_STARTED,
+                    "Perception job started",
                     project_id=job.project_id,
-                    workspace_id=job.workspace_id,
+                    stage=job.stage,
+                    target_type=job.target_type,
+                    target_id=job.target_id,
                     perception_kind=job.perception_kind,
                 )
-
-            try:
+                if job.stage == "how":
+                    emit_how_lifecycle_event(
+                        HOW_PERCEPTION_STARTED,
+                        capability="how_perception",
+                        project_id=job.project_id,
+                        workspace_id=job.workspace_id,
+                        perception_kind=job.perception_kind,
+                    )
                 context = await load_issue_project_context(
                     project_id=job.project_id,
                     session=session,
@@ -335,47 +613,87 @@ class PerceptionJobExecutor:
                     target_id=job.target_id,
                     context=context,
                 )
-
                 if current_hash != job.context_hash:
                     await self._mark_job_stale(
                         job,
                         session,
                         start_time,
+                        run_token,
                     )
                     return
 
-                raw = await self._run_perceptron(
+            # Model compute owns no database session.
+            raw = await self._run_perceptron(
+                perception_kind=job.perception_kind,
+                target_id=job.target_id,
+                context=context,
+            )
+            description = self._normalize_perception_description(raw)
+
+            # Short publish transaction: reload, re-check input and requester, then publish.
+            async with AsyncSessionLocal() as publish_session:
+                job = await self._load_job_with_retry(
+                    job_id=job_id,
+                    session=publish_session,
+                )
+                if job is None or not self._run_owns(job, run_token):
+                    return
+                if not await self._execution_valid(job, publish_session):
+                    await self._mark_execution_invalidated(job, publish_session)
+                    return
+                publish_context = await load_issue_project_context(
+                    project_id=job.project_id,
+                    session=publish_session,
+                    workspace_id=job.workspace_id,
+                )
+                publish_hash = self._build_context_hash(
                     perception_kind=job.perception_kind,
                     target_id=job.target_id,
-                    context=context,
+                    context=publish_context,
                 )
-
-                description = self._normalize_perception_description(raw)
-
-                if description is None:
-                    await self._mark_job_empty(
+                if publish_hash != job.context_hash:
+                    await self._mark_job_stale(
                         job,
-                        session,
+                        publish_session,
                         start_time,
+                        run_token,
                     )
                     return
-
+                if description is None:
+                    empty = await self._mark_job_empty(
+                        job,
+                        publish_session,
+                        start_time,
+                        run_token,
+                    )
+                    if empty and run_token is not None:
+                        await self._continue_perception_chain(
+                            job,
+                            run_token,
+                            publish_session,
+                        )
+                    if empty:
+                        await publish_session.commit()
+                    return
                 await self._mark_job_with_slot(
                     job,
                     raw,
                     description,
-                    session,
+                    publish_session,
                     start_time,
+                    run_token,
                 )
 
-            except ApplicationError:
-                raise
-            except Exception as error:
+        except ApplicationError:
+            raise
+        except Exception as error:
+            async with AsyncSessionLocal() as failure_session:
                 await self._handle_job_failure(
                     job_id,
                     error,
-                    session,
+                    failure_session,
                     start_time,
+                    run_token,
                 )
 
     @staticmethod
@@ -1049,6 +1367,10 @@ class PerceptionJobExecutor:
         return "FEATURE_BRANCH"
 
     @staticmethod
+    def _execution_ref(job) -> str | None:
+        return (job.input_basis_json or {}).get("_execution_ref")
+
+    @staticmethod
     def _build_running_suggestion(job) -> NextSuggestion:
         title_map = {
             "ACTOR": "正在分析参与者",
@@ -1077,6 +1399,8 @@ class PerceptionJobExecutor:
                 "status": "running",
                 "job_id": job.id,
                 "jobId": job.id,
+                "execution_ref": PerceptionJobExecutor._execution_ref(job),
+                "executionRef": PerceptionJobExecutor._execution_ref(job),
                 "stage": job.stage,
                 "started_at": started_time,
                 "startedAt": started_time,
@@ -1108,6 +1432,8 @@ class PerceptionJobExecutor:
                     "perception_job_id": job.id,
                     "perceptionJobId": job.id,
                 },
+                "execution_ref": PerceptionJobExecutor._execution_ref(job),
+                "executionRef": PerceptionJobExecutor._execution_ref(job),
             },
         )
 
@@ -1142,5 +1468,7 @@ class PerceptionJobExecutor:
                     "perception_job_id": job.id,
                     "perception_kind": perception_kind_code,
                 },
+                "execution_ref": PerceptionJobExecutor._execution_ref(job),
+                "executionRef": PerceptionJobExecutor._execution_ref(job),
             },
         )

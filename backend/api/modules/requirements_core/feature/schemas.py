@@ -20,7 +20,7 @@ class FeatureUpdateRequest(CamelModel):
 
 
 class FeatureResponse(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+    model_config = ConfigDict(from_attributes=True, extra="allow")
 
     feature_id: int
     name: str
@@ -29,6 +29,7 @@ class FeatureResponse(BaseModel):
     child_ids: list[int] = []
     actor_ids: list[int] = []
     confirmation_status: str | None = None
+    updated_at: datetime | None = None
 
 
 # Generation Models

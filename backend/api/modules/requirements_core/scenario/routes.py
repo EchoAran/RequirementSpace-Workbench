@@ -9,7 +9,14 @@ from backend.api.dependencies.ownership import (
     require_owned_project,
     require_project_member,
 )
-from backend.api.modules.project_lifecycle.public import DraftRegenerateRequest
+from backend.api.base_schema import DraftRegenerateRequest
+from backend.api.modules.requirements_core.application.single_operations import (
+    execute_typed_single_operation,
+)
+from backend.api.modules.requirements_core.application.operations import (
+    apply_requirement_operations,
+    stable_ref,
+)
 from backend.api.modules.requirements_core.scenario.application.acceptance_criteria_generation_service import (
     AcceptanceCriteriaGenerationService,
 )
@@ -73,12 +80,15 @@ async def create_scenario(
         raise HTTPException(status_code=403, detail="Branch is read-only or protected for current user")
 
     try:
-        ws_id = ws_obj.id
-        return await scenario_service.create_scenario(
+        return await execute_typed_single_operation(
+            session,
+            action="requirement.scenario.create",
             project_id=owned_project.id,
-            req=request,
-            session=session,
-            workspace_id=ws_id,
+            project_public_id=project_id,
+            workspace_id=ws_obj.id,
+            body=request.model_dump(mode="json") if request else {},
+            path={"project_id": project_id},
+            actor_user_id=user.id,
         )
     except ValueError as error:
         raise HTTPException(
@@ -118,13 +128,15 @@ async def update_scenario(
         raise HTTPException(status_code=403, detail="Branch is read-only or protected for current user")
 
     try:
-        ws_id = ws_obj.id
-        return await scenario_service.update_scenario(
+        return await execute_typed_single_operation(
+            session,
+            action="requirement.scenario.update",
             project_id=owned_project.id,
-            scenario_id=scenario_id,
-            req=request,
-            session=session,
-            workspace_id=ws_id,
+            project_public_id=project_id,
+            workspace_id=ws_obj.id,
+            body=request.model_dump(mode="json") if request else {},
+            path={"project_id": project_id, "scenario_id": scenario_id},
+            actor_user_id=user.id,
         )
     except ValueError as error:
         err_msg = str(error)
@@ -167,12 +179,15 @@ async def delete_scenario(
         raise HTTPException(status_code=403, detail="Branch is read-only or protected for current user")
 
     try:
-        ws_id = ws_obj.id
-        return await scenario_service.delete_scenario(
+        return await execute_typed_single_operation(
+            session,
+            action="requirement.scenario.delete",
             project_id=owned_project.id,
-            scenario_id=scenario_id,
-            session=session,
-            workspace_id=ws_id,
+            project_public_id=project_id,
+            workspace_id=ws_obj.id,
+            body={},
+            path={"project_id": project_id, "scenario_id": scenario_id},
+            actor_user_id=user.id,
         )
     except ValueError as error:
         raise HTTPException(
@@ -215,13 +230,15 @@ async def create_acceptance_criterion(
         )
 
     try:
-        ws_id = ws_obj.id
-        return await scenario_service.create_acceptance_criterion(
+        return await execute_typed_single_operation(
+            session,
+            action="requirement.acceptance_criterion.create",
             project_id=owned_project.id,
-            scenario_id=scenario_id,
-            req=request,
-            session=session,
-            workspace_id=ws_id,
+            project_public_id=project_id,
+            workspace_id=ws_obj.id,
+            body=request.model_dump(mode="json") if request else {},
+            path={"project_id": project_id, "scenario_id": scenario_id},
+            actor_user_id=user.id,
         )
     except ValueError as error:
         raise HTTPException(
@@ -265,14 +282,15 @@ async def update_acceptance_criterion(
         )
 
     try:
-        ws_id = ws_obj.id
-        return await scenario_service.update_acceptance_criterion(
+        return await execute_typed_single_operation(
+            session,
+            action="requirement.acceptance_criterion.update",
             project_id=owned_project.id,
-            scenario_id=scenario_id,
-            ac_id=ac_id,
-            req=request,
-            session=session,
-            workspace_id=ws_id,
+            project_public_id=project_id,
+            workspace_id=ws_obj.id,
+            body=request.model_dump(mode="json") if request else {},
+            path={"project_id": project_id, "scenario_id": scenario_id, "ac_id": ac_id},
+            actor_user_id=user.id,
         )
     except ValueError as error:
         status = 404 if "not_found" in str(error) else 400
@@ -316,13 +334,15 @@ async def delete_acceptance_criterion(
         )
 
     try:
-        ws_id = ws_obj.id
-        return await scenario_service.delete_acceptance_criterion(
+        return await execute_typed_single_operation(
+            session,
+            action="requirement.acceptance_criterion.delete",
             project_id=owned_project.id,
-            scenario_id=scenario_id,
-            ac_id=ac_id,
-            session=session,
-            workspace_id=ws_id,
+            project_public_id=project_id,
+            workspace_id=ws_obj.id,
+            body={},
+            path={"project_id": project_id, "scenario_id": scenario_id, "ac_id": ac_id},
+            actor_user_id=user.id,
         )
     except ValueError as error:
         raise HTTPException(
@@ -502,7 +522,6 @@ async def confirm_scenario_generation_draft(
     draft: GenerativeDraftModel = Depends(require_owned_generative_draft),
     user: UserModel = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
-    llm_ctx=Depends(get_llm_context),
     commit_guard: None = Depends(reject_commit_write),
 ):
     from backend.api.modules.version_control.public import resolve_branch_context
@@ -523,15 +542,24 @@ async def confirm_scenario_generation_draft(
             else False
         )
 
-        return await scenario_generation_service.confirm_draft(
-            draft_id=draft.draft_id,
-            owner_user_id=draft.owner_user_id,
-            session=session,
-            generate_acceptance_criteria=generate_acceptance_criteria,
-            branch_name=branch_obj.name if branch_obj else None,
-            head_commit_id=branch_obj.head_commit_id if branch_obj else None,
-            workspace_id=ws_id,
-        )
+        async def _confirm():
+            return await scenario_generation_service.confirm_draft(
+                draft_id=draft.draft_id,
+                owner_user_id=draft.owner_user_id,
+                session=session,
+                generate_acceptance_criteria=generate_acceptance_criteria,
+                branch_name=branch_obj.name if branch_obj else None,
+                head_commit_id=branch_obj.head_commit_id if branch_obj else None,
+                workspace_id=ws_id,
+            )
+
+        if generate_acceptance_criteria:
+            # 显式追加生成验收标准是本次确认里唯一需要模型的步骤。
+            async with llm_context_manager(
+                user, session, project_id=draft.project_id
+            ):
+                return await _confirm()
+        return await _confirm()
     except ValueError as error:
         err_str = str(error)
         if err_str == "draft_not_found":
@@ -744,6 +772,8 @@ async def confirm_acceptance_criteria_generation_draft(
             draft_id=draft.draft_id,
             owner_user_id=draft.owner_user_id,
             session=session,
+            # 验收标准草稿入口没有 branch 参数：写入工作区由草稿创建时记录的工作区决定。
+            workspace_id=draft.payload["workspace_id"],
         )
     except ValueError as error:
         if str(error) == "draft_not_found":

@@ -7,7 +7,6 @@ from typing import Any
 
 from sqlalchemy import select
 
-from backend.application.errors import ApplicationError
 from backend.api.modules.preview_convergence.ports.preview_generator import (
     PrototypePageGeneratorPort,
     get_page_generator,
@@ -17,13 +16,20 @@ from backend.api.modules.preview_convergence.schemas.prototype import (
     PrototypePreviewResponse,
 )
 from backend.api.modules.project_lifecycle.public import ProjectService
+from backend.application.errors import ApplicationError
 from backend.core.generators.prototype_generator import (
     PrototypeGeneratorInput,
     PrototypePageGeneratorInput,
 )
+from backend.core.llm_context import LLMRequestContext, current_llm_context
 from backend.core.localized_messages import localized_message
 from backend.core.security import sanitize_message
-from backend.database.model import GherkinSpecModel, ProjectModel, PrototypePreviewModel
+from backend.database.model import (
+    GherkinSpecModel,
+    KnowledgeDocumentModel,
+    ProjectModel,
+    PrototypePreviewModel,
+)
 from backend.schemas import (
     AcceptanceCriterionNode,
     ActorNode,
@@ -63,14 +69,80 @@ class PrototypeGenerationService:
         )
         return branch.public_id
 
+    @staticmethod
+    async def _load_knowledge_refs(session, project_id: int) -> list[dict]:
+        rows = (
+            await session.execute(
+                select(KnowledgeDocumentModel)
+                .where(
+                    KnowledgeDocumentModel.project_id == project_id,
+                    KnowledgeDocumentModel.status == "ready",
+                )
+                .order_by(KnowledgeDocumentModel.id)
+            )
+        ).scalars().all()
+        return [
+            {
+                "documentId": row.public_id,
+                "fileName": row.original_filename,
+                "sha256": row.sha256,
+                "status": row.status,
+            }
+            for row in rows
+        ]
+
     async def start_generation(
         self,
         project_id: int,
         force_regenerate: bool = False,
         branch_ref: str | None = None,
+        requested_by_user_id: int | None = None,
+        requested_by_connection_id: int | None = None,
+        llm_context: LLMRequestContext | None = None,
     ) -> PrototypePreviewResponse:
         async with self.session_factory() as session:
             branch_ref = await self._resolve_branch_ref(project_id, session, branch_ref)
+            from sqlalchemy import select
+
+            from backend.database.model import (
+                BranchWorkspaceModel,
+                RequirementBranchModel,
+            )
+
+            branch_row = (
+                await session.execute(
+                    select(
+                        RequirementBranchModel.public_id,
+                        BranchWorkspaceModel.model_revision,
+                    )
+                    .join(
+                        BranchWorkspaceModel,
+                        BranchWorkspaceModel.branch_id
+                        == RequirementBranchModel.id,
+                    )
+                    .where(RequirementBranchModel.public_id == branch_ref)
+                )
+            ).first()
+            captured_revision = branch_row[1] if branch_row else None
+            knowledge_refs = await self._load_knowledge_refs(session, project_id)
+            generation_context = await self._load_generation_context(
+                project_id, session, branch_ref=branch_ref
+            )
+            generation_context.input_snapshot["_branch_ref"] = branch_ref
+            generation_context.input_snapshot["_read_ref"] = {
+                "kind": "workspace",
+                "read_kind": "workspace",
+                "branch_ref": branch_ref,
+                "model_revision": captured_revision,
+            }
+            generation_context.input_snapshot["_model_revision"] = captured_revision
+            generation_context.input_snapshot["_knowledge_refs"] = knowledge_refs
+            generation_context.input_snapshot["_requested_by_user_id"] = (
+                requested_by_user_id
+            )
+            generation_context.input_snapshot["_requested_by_connection_id"] = (
+                requested_by_connection_id
+            )
             latest = await self.get_latest_preview(
                 project_id=project_id,
                 session=session,
@@ -81,7 +153,11 @@ class PrototypeGenerationService:
                 latest.status == "generating" or not force_regenerate
             ):
                 if latest.status == "generating":
-                    self.ensure_generation_running(latest.prototype_id, project_id)
+                    self.ensure_generation_running(
+                        latest.prototype_id,
+                        project_id,
+                        llm_context=llm_context or current_llm_context.get(),
+                    )
                 return latest
 
             preview = PrototypePreviewModel(
@@ -92,7 +168,8 @@ class PrototypeGenerationService:
                 javascript="",
                 css="",
                 pages=[],
-                input_snapshot={"_branch_ref": branch_ref},
+                input_snapshot=generation_context.input_snapshot,
+                gherkin_snapshot=generation_context.gherkin_snapshot,
             )
             session.add(preview)
             await session.commit()
@@ -106,16 +183,30 @@ class PrototypeGenerationService:
             preview = result.scalar_one()
             response = self._to_response(preview)
 
-        self.ensure_generation_running(response.prototype_id, project_id)
+        self.ensure_generation_running(
+            response.prototype_id,
+            project_id,
+            llm_context=llm_context or current_llm_context.get(),
+        )
         return response
 
-    def ensure_generation_running(self, preview_id: int, project_id: int) -> None:
+    def ensure_generation_running(
+        self,
+        preview_id: int,
+        project_id: int,
+        *,
+        llm_context: LLMRequestContext | None = None,
+    ) -> None:
         existing = self._background_tasks.get(preview_id)
         if existing is not None and not existing.done():
             return
 
         task = asyncio.create_task(
-            self._complete_generation(preview_id, project_id)
+            self._complete_generation(
+                preview_id,
+                project_id,
+                llm_context=llm_context,
+            )
         )
         self._background_tasks[preview_id] = task
 
@@ -127,14 +218,36 @@ class PrototypeGenerationService:
 
         task.add_done_callback(discard_completed)
 
-    async def _complete_generation(self, preview_id: int, project_id: int) -> None:
+    async def _complete_generation(
+        self,
+        preview_id: int,
+        project_id: int,
+        *,
+        llm_context: LLMRequestContext | None = None,
+    ) -> None:
+        if llm_context is not None:
+            # Background tasks inherit the variable at creation, but explicitly bind
+            # the captured request context so the page generator never falls back to
+            # server-global credentials or fails as a "web request" without context.
+            current_llm_context.set(llm_context)
         try:
             async with self.session_factory() as session:
                 preview = await session.get(PrototypePreviewModel, preview_id)
                 if preview is None:
                     return
-                branch_ref = preview.input_snapshot["_branch_ref"]
-                context = await self._load_generation_context(project_id, session, branch_ref=branch_ref)
+                captured_snapshot = dict(preview.input_snapshot or {})
+                if captured_snapshot.get("actors") is not None:
+                    context = self._context_from_captured_snapshot(
+                        captured_snapshot, preview.gherkin_snapshot
+                    )
+                else:
+                    branch_ref = captured_snapshot["_branch_ref"]
+                    context = await self._load_generation_context(
+                        project_id, session, branch_ref=branch_ref
+                    )
+                    for key in ("_read_ref", "_model_revision", "_knowledge_refs"):
+                        if key in captured_snapshot:
+                            context.input_snapshot[key] = captured_snapshot[key]
 
             pages = await self._generate_pages(context.targets)
             first_page = pages[0]
@@ -143,6 +256,65 @@ class PrototypeGenerationService:
                 preview = await session.get(PrototypePreviewModel, preview_id)
                 if preview is None:
                     return
+                requested_by = (preview.input_snapshot or {}).get(
+                    "_requested_by_user_id"
+                )
+                requested_connection_id = (preview.input_snapshot or {}).get(
+                    "_requested_by_connection_id"
+                )
+                if requested_by is not None:
+                    from sqlalchemy import select
+
+                    from backend.database.model import (
+                        OAuthConnectionModel,
+                        ProjectMemberModel,
+                        ProjectModel,
+                        UserModel,
+                    )
+
+                    requestor = await session.get(UserModel, requested_by)
+                    project_db = await session.get(ProjectModel, project_id)
+                    member = await session.scalar(
+                        select(ProjectMemberModel).where(
+                            ProjectMemberModel.project_id == project_id,
+                            ProjectMemberModel.user_id == requested_by,
+                            ProjectMemberModel.status == "active",
+                        )
+                    )
+                    requestor_active = (
+                        requestor is not None and requestor.is_active
+                    )
+                    role_allowed = (
+                        member is not None
+                        and member.role in ("owner", "admin", "editor")
+                    )
+                    is_project_owner = (
+                        project_db is not None
+                        and project_db.owner_user_id == requested_by
+                    )
+                    connection_allowed = True
+                    if requested_connection_id is not None:
+                        connection = await session.get(
+                            OAuthConnectionModel, requested_connection_id
+                        )
+                        connection_allowed = (
+                            connection is not None
+                            and connection.revoked_at is None
+                            and connection.user_id == requested_by
+                        )
+                    if (
+                        not requestor_active
+                        or (not role_allowed and not is_project_owner)
+                        or not connection_allowed
+                    ):
+                        preview.status = "failed"
+                        preview.error_message = "requestor_revoked"
+                        preview.pages = []
+                        preview.html = ""
+                        preview.javascript = ""
+                        preview.css = ""
+                        await session.commit()
+                        return
                 preview.status = "ready"
                 preview.source = self._preview_source()
                 preview.html = first_page["html"]
@@ -245,11 +417,41 @@ class PrototypeGenerationService:
             by_alias=True,
         )
         input_snapshot["_branch_ref"] = branch_ref
+        input_snapshot["_knowledge_refs"] = await self._load_knowledge_refs(
+            session, project_id
+        )
+        detail_dict = input_snapshot
+        input_snapshot["_model_revision"] = detail_dict.get("modelRevision")
+        input_snapshot["_read_ref"] = {
+            "kind": "workspace",
+            "read_kind": "workspace",
+            "branch_ref": branch_ref,
+            "model_revision": detail_dict.get("modelRevision"),
+        }
         gherkin_snapshot = {"specs": gherkin_specs} if gherkin_specs else None
 
         return PrototypeGenerationContext(
             targets=targets,
             input_snapshot=input_snapshot,
+            gherkin_snapshot=gherkin_snapshot,
+        )
+
+    def _context_from_captured_snapshot(self, snapshot: dict, gherkin_snapshot):
+        from backend.api.modules.project_lifecycle.public import (
+            ProjectDetailResponse,
+        )
+
+        detail = ProjectDetailResponse.model_validate(snapshot)
+        gherkin_specs = (gherkin_snapshot or {}).get("specs", [])
+        generator_input = self._build_generator_input(
+            detail=detail, gherkin_specs=gherkin_specs
+        )
+        targets = self._build_role_feature_targets(
+            generator_input=generator_input, detail=detail
+        )
+        return PrototypeGenerationContext(
+            targets=targets,
+            input_snapshot=dict(snapshot),
             gherkin_snapshot=gherkin_snapshot,
         )
 
@@ -696,6 +898,28 @@ class PrototypeGenerationService:
         project_id = str(preview.project_id)
         if preview.project is not None:
             project_id = preview.project.public_id
+        import hashlib
+        import json
+
+        snapshot = preview.input_snapshot or {}
+        input_hash = hashlib.sha256(
+            json.dumps(snapshot, sort_keys=True, ensure_ascii=False, default=str).encode(
+                "utf-8"
+            )
+        ).hexdigest()
+        branch_ref = snapshot.get("_branch_ref")
+        input_basis = {
+            "readRef": snapshot.get("_read_ref")
+            or {
+                "readKind": "workspace",
+                "branchRef": branch_ref,
+            },
+            "modelRevision": snapshot.get("_model_revision")
+            or snapshot.get("modelRevision"),
+            "inputHash": input_hash,
+            "knowledgeRefs": snapshot.get("_knowledge_refs", []),
+            "capturedAt": preview.created_at.isoformat() if preview.created_at else None,
+        }
         return PrototypePreviewResponse(
             prototype_id=preview.id,
             project_id=project_id,
@@ -708,4 +932,6 @@ class PrototypeGenerationService:
             error_message=preview.error_message or None,
             created_at=preview.created_at,
             updated_at=preview.updated_at,
+            job_ref=f"prototype:{preview.id}",
+            input_basis=input_basis,
         )

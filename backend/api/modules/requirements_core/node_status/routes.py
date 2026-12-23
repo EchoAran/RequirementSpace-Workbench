@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.api.dependencies.actor_context import get_actor_context
 from backend.api.dependencies.auth import get_current_user
 from backend.api.dependencies.version_control import reject_commit_write
-from backend.api.modules.project_lifecycle.public import ConfirmationStatusEnum
+from backend.api.base_schema import ConfirmationStatusEnum
 from backend.api.modules.requirements_core.node_status.application.commands import (
     NodeStatusCommands,
 )
@@ -65,7 +65,12 @@ async def update_node_status(
             command,
         )
     )
-    return {"success": True, "confirmation_status": result.confirmation_status}
+    return {
+        "success": True,
+        "confirmation_status": result.confirmation_status,
+        "decision_task_id": result.decision_task_id,
+        "decision_task_ref": result.decision_task_ref,
+    }
 
 
 @router.patch("/batch")

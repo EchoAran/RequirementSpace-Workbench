@@ -239,7 +239,14 @@
       "ready_to_advance": "可进入下一阶段",
       "unlocked_not_started": "已解锁，尚未开始",
       "in_progress": "阶段进行中",
-      "not_started": "尚未开始"
+      "not_started": "尚未开始",
+      "locked_with_content": "已锁定，已有内容"
+    },
+    "analysis": {
+      "running": "AI 分析运行中",
+      "failed": "AI 分析失败，请重试。",
+      "kano_generating": "Kano 分析正在生成，请稍候。",
+      "kano_failed": "Kano 分析失败，请重试或重置后重新生成。"
     },
     "actions": {
       "request_transition": "申请进入下一阶段",
@@ -260,7 +267,8 @@
       "invalid_step_business_object": "部分流程步骤关联了无效业务对象。",
       "missing_object_attributes": "业务对象尚未定义属性。",
       "missing_scope_decision": "部分叶子功能缺少范围决策。",
-      "kano_not_ready": "Kano 分析尚未完成。"
+      "kano_not_ready": "Kano 分析尚未完成。",
+      "kano_failed": "Kano 分析失败，尚未完成。"
     }
   },
   "status": {
@@ -412,6 +420,7 @@
   "collaboration": {
     "taskTitles": {
       "singleConfirmation": "请确认{{type}}：{{name}}",
+      "directConfirmation": "直接确认{{type}}：{{name}}",
       "batchConfirmation": "批量确认任务（{{count}} 项）",
       "resolveConflict": "处理 AI 写入冲突"
     },
@@ -1100,7 +1109,7 @@
       "featureDescLabel": "功能说明描述",
       "featureDescPlaceholder": "简述该功能所要达到的业务效果、前置条件或涉及的数据对象。",
       "parentLabel": "父功能结点归属",
-      "rootOption": "作为一级模块结点 (根结点)",
+        "rootOption": "作为根级功能 (无父级)",
       "rootOptionFormat": "一级模块: {{name}}",
       "featureTitlePrefix": "具体功能特征: ",
       "scenariosCountPrefix": "该功能共有 {{count}} 个成功场景",
@@ -1131,6 +1140,10 @@
       "deleteAcConfirm": "确认删除此条验收标准 (AC) 吗？",
       "deleteAc": "删除验收标准",
       "confirmClose": "确定并关闭",
+      "close": "关闭场景与验收标准",
+      "discardAcMessage": "当前验收标准有未保存输入，继续将丢弃这些输入。确定继续吗？",
+      "discardAcConfirm": "放弃并继续",
+      "parentOptionFormat": "作为「{{name}}」的子功能",
       "confirmAdopt": "确认采纳",
       "confirmAcAdopt": "确认并生成验收标准"
     }
@@ -1214,6 +1227,7 @@
       "defaultBranchHelp": "无匹配条件时默认执行的路径",
       "semanticTagsField": "语义标签 (逗号分隔)",
       "statusField": "确认状态",
+      "statusActionHint": "该对象暂无独立的确认动作",
       "linkedRulesField": "关联业务规则 (Linked Rules)",
       "selectedCount": "{{count}} 已选",
       "noAvailableRules": "暂无可用业务规则",
@@ -2303,6 +2317,20 @@
     }
   },
   "choiceGroupPreview": {
+    "operations": {
+      "title": "写入预览",
+      "creating": "新建",
+      "updating": "更新",
+      "deleting": "删除",
+      "linking": "建立关联",
+      "unlinking": "解除关联",
+      "replacing": "替换关联",
+      "reordering": "调整顺序",
+      "noChange": "无实际变更",
+      "readScope": "读取范围",
+      "writeScope": "写入范围",
+      "loadFailed": "无法获取写入预览"
+    },
     "targets": {
       "actor": "现有参与者，以及其关联场景",
       "feature": "现有完整功能树，以及关联场景、验收标准和范围分析",
@@ -2826,7 +2854,8 @@
     "priorityLabel": {
       "high": "高",
       "medium": "中",
-      "low": "低"
+      "low": "低",
+      "normal": "普通"
     },
     "prioritySuffix": " 优先级",
     "taskStatus": {
@@ -2835,6 +2864,12 @@
       "rejected": "被驳回",
       "expired": "失效/取消"
     },
+    "decisionSource": {
+      "direct": "直接确认",
+      "assignee": "被指派人决定",
+      "admin_proxy": "管理员代办"
+    },
+    "completedBy": "决定人",
     "supersededBadge": "已变更",
     "confirmTitle": "确认",
     "assignedTo": "指派给",
@@ -3303,7 +3338,15 @@
       "revertDefaultMessage": "回滚至提交: [@{{shortId}}] {{message}}",
       "revertFailed": "版本回滚失败",
       "currentBranch": "当前分支",
-      "revertMessagePlaceholder": "请输入回滚提交的说明..."
+      "revertMessagePlaceholder": "请输入回滚提交的说明...",
+      "transferBranch": "转交负责人",
+      "transferDialogTitle": "转交分支负责人",
+      "transferDialogDesc": "转交后，原负责人不再拥有该分支的编辑权限，创建人历史仍会保留。负责人必须是当前有效的 editor 及以上成员；成员被降权或撤权后立即失效。",
+      "transferMemberLabel": "新负责人",
+      "transferSelectPlaceholder": "请选择成员",
+      "transferConfirm": "确认转交",
+      "transferSuccess": "分支负责人已转交",
+      "transferFailed": "转交分支负责人失败"
     },
     "protectedBranchBanner": "您正在查看受保护的 main 分支（只读模式）。如需进行结构变更或编辑模型，请从此版本创建新分支。",
     "viewerReadOnlyBanner": "您当前对本项目仅具备只读权限，无法执行修改或提交操作。",
@@ -3508,6 +3551,11 @@
     "discardCancel": "取消",
     "discardConfirm": "放弃并切换",
     "mergeRequest": {
+      "policy": {
+        "label": "合并策略",
+        "ownerManaged": "负责人自行合入",
+        "independentReview": "独立审核"
+      },
       "mergeButton": "合并",
       "mergeFailed": "合并失败",
       "headChanged": "目标分支已有新提交，请刷新后重试",
@@ -4286,6 +4334,52 @@
       "all": "全部",
       "workflow": "规约",
       "versionControl": "版本"
+    }
+  },
+  "oauth": {
+    "consent": {
+      "title": "授权委托连接",
+      "subtitle": "一个外部 Agent 客户端正在请求以你的身份访问工作台。",
+      "clientLabel": "客户端",
+      "redirectLabel": "回调地址",
+      "resourceLabel": "资源 audience",
+      "scopesTitle": "选择允许的业务权限",
+      "scopesDescription": "只勾选你愿意委托给该客户端的能力；最终仍受你的项目角色和分支权限限制。",
+      "projectsTitle": "项目限制",
+      "projectsAll": "我的全部项目（按当前成员关系）",
+      "projectsSelected": "仅指定项目",
+      "noProjects": "你当前没有可选择的项目。",
+      "projectCreationNote": "本次请求包含创建项目权限。该客户端创建的新项目会自动加入本连接，但不会获得其他项目。",
+      "approve": "允许连接",
+      "deny": "拒绝",
+      "denying": "正在拒绝…",
+      "approving": "正在授权…",
+      "invalidTitle": "无法处理授权请求",
+      "invalidDescription": "授权请求缺少必要参数或已失效，请回到客户端重新发起。",
+      "error": "授权失败：{{error}}",
+      "loading": "正在读取授权请求…"
+    },
+    "connections": {
+      "title": "委托连接",
+      "subtitle": "管理已授权使用你工作台账号的 Agent 客户端。",
+      "manage": "管理委托连接",
+      "manageDescription": "查看已授权的客户端、scope 与项目限制，并可随时撤销。",
+      "empty": "还没有委托连接。",
+      "emptyHint": "当你在 Agent 客户端完成授权后，连接会显示在这里。",
+      "client": "客户端",
+      "scopes": "权限",
+      "projects": "项目限制",
+      "allProjects": "全部项目",
+      "selectedProjects": "指定项目",
+      "createdAt": "创建时间",
+      "lastUsedAt": "最近使用",
+      "revoke": "撤销连接",
+      "revoking": "正在撤销…",
+      "revokeConfirm": "撤销后，该客户端当前和后续的令牌都将立即失效。确认撤销？",
+      "revoked": "连接已撤销",
+      "loadFailed": "读取连接失败",
+      "backHome": "返回首页",
+      "resource": "资源"
     }
   }
 }

@@ -38,6 +38,21 @@ class HeadChangedError(VersionControlError):
         self.current_head_public_id = current_head_public_id
 
 
+class WorkspaceRevisionChangedError(VersionControlError):
+    """提交/组合保存时工作区修订已推进，即使 HEAD 未变也拒绝固化错误内容。"""
+
+    code = "workspace_revision_changed"
+
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        current_model_revision: int | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.current_model_revision = current_model_revision
+
+
 class BranchNotFoundError(VersionControlError):
     """指定的分支在工作区内不存在或无权限访问。"""
 

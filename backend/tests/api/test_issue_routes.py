@@ -95,6 +95,9 @@ async def client_with_auth(test_db):
         )
         session.add(project)
         await session.flush()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
         # New-world invariant: issue resolution writes require a writable branch.
         await session.run_sync(lambda s: create_initial_workspace(s, project))
         await session.commit()

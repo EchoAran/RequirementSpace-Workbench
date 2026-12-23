@@ -16,7 +16,7 @@ import { DraftPreviewModal } from '@/components/shared/DraftPreviewModal';
 import { ChoiceGroupPreviewModal } from '@/components/shared/ChoiceGroupPreviewModal';
 import { ProjectInterviewDialog } from '@/components/shared/ProjectInterviewDialog';
 import { useNavigate } from 'react-router-dom';
-import { buildProjectRoute } from '@/core/selectors';
+import { buildProjectRouteWithBranch } from '@/core/selectors';
 import { useTranslation } from 'react-i18next';
 
 export function ProjectOnboarding() {
@@ -132,11 +132,18 @@ export function ProjectOnboarding() {
     await createOnboardingChoiceGroup(prompt.trim(), 2);
   };
 
+  // 建项出口统一带上返回的可编辑分支：不写 branch 会被解析成受保护的 main。
+  const openCreatedProject = (projectId: string) => {
+    const branchRef = useWorkspaceStore.getState().branchRef;
+    navigate(buildProjectRouteWithBranch(projectId, '/overview', branchRef));
+  };
+
   const handleCreateBlank = async () => {
-    if (!prompt.trim()) return;
+    // 建项要求显式名称与初始意图；缺任一字段不再调用工作台模型补全。
+    if (!prompt.trim() || !name.trim()) return;
     const projectId = await createBlankWorkspace(name.trim(), description.trim(), prompt.trim());
     if (projectId) {
-      navigate(buildProjectRoute(projectId, '/overview'));
+      openCreatedProject(projectId);
     }
   };
 
@@ -170,14 +177,14 @@ export function ProjectOnboarding() {
   const handleConfirmDraft = async () => {
     const projectId = await confirmAIOnboarding();
     if (projectId) {
-      navigate(buildProjectRoute(projectId, '/overview'));
+      openCreatedProject(projectId);
     }
   };
 
   const handleAcceptChoice = async (choiceId: string) => {
     const projectId = await acceptOnboardingChoice(choiceId);
     if (projectId) {
-      navigate(buildProjectRoute(projectId, '/overview'));
+      openCreatedProject(projectId);
     }
   };
 
@@ -189,7 +196,7 @@ export function ProjectOnboarding() {
     const projectId = await deferOnboardingChoiceGroup();
     const state = useWorkspaceStore.getState();
     if (projectId && state.currentSystemView === 'workspace' && state.ir) {
-      navigate(buildProjectRoute(state.ir.projectId, '/overview'));
+      openCreatedProject(state.ir.projectId);
     }
   };
 
@@ -393,7 +400,7 @@ export function ProjectOnboarding() {
             <button
               type="button"
               onClick={() => checkProcessingAndExecute('createBlank')}
-              disabled={!prompt.trim() || isWorking}
+              disabled={!prompt.trim() || !name.trim() || isWorking}
               className="inline-flex h-12 min-w-[168px] items-center justify-center rounded-xl border border-slate-200 bg-white px-6 text-sm font-bold text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-50"
             >
               {t('onboarding.btnCreateBlank')}

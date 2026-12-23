@@ -71,7 +71,10 @@ async def test_strategy_integration_workflow(test_db):
         )
         session.add(project)
         await session.flush()
-        branch = RequirementBranchModel(project_id=project.id, name="codex/strategy", created_by_user_id=owner.id)
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
+        branch = RequirementBranchModel(project_id=project.id, name="codex/strategy", created_by_user_id=owner.id, responsible_user_id=owner.id)
         session.add(branch)
         await session.flush()
         workspace = BranchWorkspaceModel(project_id=project.id, branch_id=branch.id)
@@ -237,7 +240,10 @@ async def test_strategy_feature_flag_falls_back_to_defaults(test_db, monkeypatch
         )
         session.add(project)
         await session.flush()
-        branch = RequirementBranchModel(project_id=project.id, name="codex/strategy", created_by_user_id=owner.id)
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
+        branch = RequirementBranchModel(project_id=project.id, name="codex/strategy", created_by_user_id=owner.id, responsible_user_id=owner.id)
         session.add(branch)
         await session.flush()
         workspace = BranchWorkspaceModel(project_id=project.id, branch_id=branch.id)

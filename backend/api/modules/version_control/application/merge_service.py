@@ -28,6 +28,8 @@ from backend.api.modules.version_control.schemas import (
     MRDiffSummary,
 )
 from backend.database.model import (
+    AuditLogModel,
+    BranchWorkspaceModel,
     MergeCommentModel,
     MergeRequestModel,
     MergeReviewModel,
@@ -58,6 +60,50 @@ def _user_role_in_project(db: Session, project_id: int, user_id: int) -> str | N
         )
     ).first()
     return member.role if member else None
+
+
+def merge_policy(db: Session, project_id: int) -> tuple[str, int]:
+    project = db.get(ProjectModel, project_id)
+    if project is None:
+        return "owner_managed", 1
+    return project.merge_policy or "owner_managed", int(project.policy_revision or 1)
+
+
+def _review_role_allowed(role: str | None, policy: str) -> bool:
+    if _is_admin_or_owner(role):
+        return True
+    return policy == "independent_review" and role == "reviewer"
+
+
+def _valid_active_approvals(
+    db: Session,
+    mr: MergeRequestModel,
+    policy: str,
+    policy_revision: int,
+) -> list[MergeReviewModel]:
+    valid: list[MergeReviewModel] = []
+    for review in mr.reviews:
+        if review.status != "active" or review.decision != "approved":
+            continue
+        if policy == "independent_review" and review.reviewer_user_id == mr.author_user_id:
+            continue
+        role = _user_role_in_project(db, mr.project_id, review.reviewer_user_id)
+        if not _review_role_allowed(role, policy):
+            continue
+        if (
+            review.reviewed_source_head_id is not None
+            and review.reviewed_source_head_id != mr.source_head_commit_id
+        ):
+            continue
+        if (
+            review.reviewed_target_head_id is not None
+            and review.reviewed_target_head_id != mr.target_head_commit_id
+        ):
+            continue
+        if review.policy_revision is not None and review.policy_revision != policy_revision:
+            continue
+        valid.append(review)
+    return valid
 
 
 def _is_admin_or_owner(role: str | None) -> bool:
@@ -177,6 +223,10 @@ def _review_response(review: MergeReviewModel, db: Session) -> MergeReviewRespon
         comment=review.comment,
         status=review.status,
         stale_reason=review.stale_reason,
+        reviewed_source_head_id=review.reviewed_source_head_id,
+        reviewed_target_head_id=review.reviewed_target_head_id,
+        policy_revision=review.policy_revision,
+        review_revision=review.review_revision,
         created_at=review.created_at,
         updated_at=review.updated_at,
     )
@@ -205,14 +255,16 @@ def _check_blocking_reasons(
     user_role: str | None,
     user_id: int | None = None,
 ) -> tuple[bool, bool, list[str]]:
-    """检查合并前阻塞原因。返回 (can_approve, can_merge, reasons)。"""
+    """按当前 policy、角色、被审 heads 计算可审批/可合并与阻塞原因。"""
+    policy, policy_revision = merge_policy(db, mr.project_id)
     reasons: list[str] = []
+    is_author = user_id is not None and user_id == mr.author_user_id
     can_approve = (
-        _is_admin_or_owner(user_role)
+        _review_role_allowed(user_role, policy)
+        and not (policy == "independent_review" and is_author)
         # 已有 active review 的审批人不可重复审批（与写接口的 duplicate_review 一致）
         and not any(r.status == "active" and r.reviewer_user_id == user_id for r in mr.reviews)
     )
-    # 已合并/关闭 → 不可再审批或合并
     if mr.status in ("merged", "closed"):
         reasons.append("mr_already_closed")
         return False, False, reasons
@@ -220,51 +272,48 @@ def _check_blocking_reasons(
     source_branch = db.get(RequirementBranchModel, mr.source_branch_id)
     target_branch = db.get(RequirementBranchModel, mr.target_branch_id)
 
-    # 来源无新提交（与 merge_base 相同）
     if mr.source_head_commit_id and mr.merge_base_commit_id and mr.source_head_commit_id == mr.merge_base_commit_id:
         reasons.append("source_no_new_commits")
-
-    # 来源分支与目标分支不能相同
     if mr.source_branch_id == mr.target_branch_id:
         reasons.append("source_target_same")
         return False, False, reasons
 
-    # 有效审批：至少一个 active approved review
-    active_approvals = [
-        r for r in mr.reviews
-        if r.status == "active" and r.decision == "approved"
-    ]
-    if not active_approvals:
+    valid_approvals = _valid_active_approvals(db, mr, policy, policy_revision)
+    if policy == "independent_review" and not valid_approvals:
         reasons.append("missing_approval")
-
-    # 存在 active 的 changes_requested review → 阻塞合并（请求修改仍有效时不能合入）
     active_change_requests = [
         r for r in mr.reviews
         if r.status == "active" and r.decision == "changes_requested"
     ]
     if active_change_requests:
         reasons.append("changes_requested_active")
-    # MR 状态为 changes_requested（可能存在历史有效审批但整体仍处于请求修改态）
     if mr.status == "changes_requested":
         reasons.append("mr_status_changes_requested")
-
-    # 目标分支 head 是否变化（同步已保存当前值，这里比较分支当前 head 与 MR 记录值判断已过期）
     if target_branch and mr.target_head_commit_id and target_branch.head_commit_id != mr.target_head_commit_id:
         reasons.append("target_branch_advanced")
-
-    # 来源 head 是否变化（同理，_sync_mr_heads 之后这些值才一致，判断时直接比较分支实际值）
     if source_branch and mr.source_head_commit_id and source_branch.head_commit_id != mr.source_head_commit_id:
         reasons.append("source_branch_advanced")
-
-    # 未解决的必需评论才阻塞合并
+    if policy == "independent_review":
+        for review in mr.reviews:
+            if review.status == "active" and review.decision == "approved" and review not in valid_approvals:
+                role = _user_role_in_project(db, mr.project_id, review.reviewer_user_id)
+                if review.reviewer_user_id == mr.author_user_id or not _review_role_allowed(role, policy):
+                    reasons.append("reviewer_role_revoked")
+                elif review.policy_revision is not None and review.policy_revision != policy_revision:
+                    reasons.append("policy_changed")
+                elif (
+                    review.reviewed_source_head_id != mr.source_head_commit_id
+                    or review.reviewed_target_head_id != mr.target_head_commit_id
+                ):
+                    reasons.append("review_basis_stale")
+                break
     blocking_comments = [c for c in mr.comments if c.required and c.status == "active"]
     if blocking_comments:
         reasons.append("unresolved_required_comments")
-
-    # 合并前必须同时满足：①角色为 admin/owner；②无阻塞原因；③有有效审批
-    can_merge_ok = len(reasons) == 0 and len(active_approvals) > 0
+    can_merge_ok = len(reasons) == 0 and (
+        policy == "owner_managed" or len(valid_approvals) > 0
+    )
     can_merge = can_merge_ok and _is_admin_or_owner(user_role)
-
     return can_approve, can_merge, reasons
 
 
@@ -522,6 +571,13 @@ def create_merge_request(
     if existing:
         raise ValueError("duplicate_open_mr")
 
+    policy, policy_revision = merge_policy(db, project_id)
+    target_workspace = db.scalars(
+        select(BranchWorkspaceModel).where(
+            BranchWorkspaceModel.project_id == project_id,
+            BranchWorkspaceModel.branch_id == target.id,
+        )
+    ).first()
     mr = MergeRequestModel(
         project_id=project_id,
         source_branch_id=source.id,
@@ -530,6 +586,10 @@ def create_merge_request(
         description=req.description or "",
         author_user_id=user_id,
         status="open",
+        target_model_revision=(
+            target_workspace.model_revision if target_workspace else None
+        ),
+        policy_revision=policy_revision,
     )
     db.add(mr)
     db.flush()
@@ -607,6 +667,9 @@ def get_mr_detail(
         merge_base_public_id=merge_base.public_id if merge_base else None,
         merged_commit_id=mr.merged_commit_id,
         merged_commit_public_id=merged.public_id if merged else None,
+        target_model_revision=mr.target_model_revision,
+        policy=merge_policy(db, project_id)[0],
+        policy_revision=merge_policy(db, project_id)[1],
         reviews=[_review_response(r, db) for r in mr.reviews],
         comments=[_comment_response(c, db) for c in mr.comments],
         can_approve=can_approve,
@@ -738,13 +801,18 @@ def review_mr(
 ) -> MergeReviewResponse:
     mr = _load_mr(db, project_id, mr_ref)
     user_role = _user_role_in_project(db, project_id, user_id)
+    policy, policy_revision = merge_policy(db, project_id)
 
-    if not _is_admin_or_owner(user_role):
+    if not _review_role_allowed(user_role, policy):
         raise ValueError("only_admin_or_owner_can_review")
+    if policy == "independent_review" and user_id == mr.author_user_id:
+        raise ValueError("reviewer_must_be_independent")
     if req.decision not in ("approved", "changes_requested"):
         raise ValueError("invalid_review_decision")
     if mr.status in ("merged", "closed"):
         raise ValueError("mr_already_closed")
+    if not mr.source_head_commit_id or not mr.target_head_commit_id:
+        raise ValueError("merge_request_heads_not_ready")
 
     # 已有 active review → 拒绝重复审批。
     existing = db.scalars(
@@ -755,7 +823,44 @@ def review_mr(
         )
     ).first()
     if existing:
-        raise ValueError("duplicate_review_not_allowed")
+        if req.expected_review_version is None:
+            raise ValueError("duplicate_review_not_allowed")
+        if existing.review_revision != req.expected_review_version:
+            raise ValueError("review_version_changed")
+        old_decision = existing.decision
+        old_revision = existing.review_revision
+        existing.decision = req.decision
+        existing.comment = req.comment or ""
+        existing.reviewed_source_head_id = mr.source_head_commit_id
+        existing.reviewed_target_head_id = mr.target_head_commit_id
+        existing.policy_revision = policy_revision
+        existing.review_revision = old_revision + 1
+        db.add(
+            AuditLogModel(
+                project_id=mr.project_id,
+                action_type="merge_review_updated",
+                summary=f"MR 审批更新: {old_decision} -> {req.decision}",
+                target_type="merge_review",
+                target_id=str(existing.id),
+                actor_user_id=user_id,
+                actor_type="user",
+                payload={
+                    "mr_id": mr.public_id,
+                    "old_decision": old_decision,
+                    "new_decision": req.decision,
+                    "old_revision": old_revision,
+                    "new_revision": existing.review_revision,
+                },
+            )
+        )
+        db.flush()
+        db.refresh(mr)
+        all_decisions = {r.decision for r in mr.reviews if r.status == "active"}
+        if "changes_requested" in all_decisions:
+            mr.status = "changes_requested"
+        elif "approved" in all_decisions:
+            mr.status = "approved"
+        return _review_response(existing, db)
 
     # 曾有过 stale review → 复用记录改为 active 重新审批（避免唯一约束冲突）。
     stale_review = db.scalars(
@@ -766,13 +871,42 @@ def review_mr(
         )
     ).first()
     if stale_review:
+        if (
+            req.expected_review_version is not None
+            and stale_review.review_revision != req.expected_review_version
+        ):
+            raise ValueError("review_version_changed")
+        old_decision = stale_review.decision
+        old_revision = stale_review.review_revision
         stale_review.decision = req.decision
         stale_review.comment = req.comment or ""
         stale_review.status = "active"
         stale_review.stale_reason = None
         stale_review.stale_source_head_id = None
         stale_review.stale_target_head_id = None
+        stale_review.reviewed_source_head_id = mr.source_head_commit_id
+        stale_review.reviewed_target_head_id = mr.target_head_commit_id
+        stale_review.policy_revision = policy_revision
+        stale_review.review_revision = old_revision + 1
         review = stale_review
+        db.add(
+            AuditLogModel(
+                project_id=mr.project_id,
+                action_type="merge_review_updated",
+                summary=f"MR 审批更新: {old_decision} -> {req.decision}",
+                target_type="merge_review",
+                target_id=str(review.id),
+                actor_user_id=user_id,
+                actor_type="user",
+                payload={
+                    "mr_id": mr.public_id,
+                    "old_decision": old_decision,
+                    "new_decision": req.decision,
+                    "old_revision": old_revision,
+                    "new_revision": review.review_revision,
+                },
+            )
+        )
         db.flush()
     else:
         review = MergeReviewModel(
@@ -781,6 +915,10 @@ def review_mr(
             decision=req.decision,
             comment=req.comment or "",
             status="active",
+            reviewed_source_head_id=mr.source_head_commit_id,
+            reviewed_target_head_id=mr.target_head_commit_id,
+            policy_revision=policy_revision,
+            review_revision=1,
         )
         db.add(review)
         db.flush()

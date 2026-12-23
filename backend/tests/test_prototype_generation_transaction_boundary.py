@@ -33,8 +33,11 @@ async def seeded_project(test_session_factory) -> tuple[int, str]:
         )
         session.add(project)
         await session.flush()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
 
-        branch = RequirementBranchModel(project_id=project.id, name="main")
+        branch = RequirementBranchModel(project_id=project.id, responsible_user_id=1, name="main")
         session.add(branch)
         await session.flush()
         workspace = BranchWorkspaceModel(project_id=project.id, branch_id=branch.id)

@@ -129,6 +129,8 @@ async def load_acceptance_criteria_generation_context(
     scenario_ids: list[int] | None,
     session,
     workspace_id: int,
+    *,
+    allow_existing_criteria: bool = False,
 ):
     from backend.database.model import BranchWorkspaceModel
 
@@ -141,11 +143,12 @@ async def load_acceptance_criteria_generation_context(
         scenario_ids,
         workspace_id,
     )
-    await ensure_acceptance_criteria_absent(
-        session,
-        [scenario.id for scenario in scenarios],
-        workspace_id,
-    )
+    if not allow_existing_criteria:
+        await ensure_acceptance_criteria_absent(
+            session,
+            [scenario.id for scenario in scenarios],
+            workspace_id,
+        )
     actor_nodes, feature_nodes = await load_scenario_reference_nodes(
         session,
         project_id,

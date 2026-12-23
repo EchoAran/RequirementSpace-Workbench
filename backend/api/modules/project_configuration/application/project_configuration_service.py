@@ -159,8 +159,7 @@ class ProjectConfigurationService:
             )
             session.add(db_config)
 
-        await session.commit()
-        await session.refresh(db_config)
+        await session.flush()
 
         query = (
             select(KnowledgeDocumentModel)

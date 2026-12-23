@@ -230,7 +230,11 @@ export function MergeRequestView({ projectId }: MergeRequestViewProps) {
     setMergeError('');
     setMerging(true);
     try {
-      const preview = await workspaceApi.getMergePreview(projectId, selectedMr.public_id);
+      const preview = await workspaceApi.getMergePreview(
+        projectId,
+        selectedMr.public_id,
+        selectedMr.target_branch_name,
+      );
       if (preview.conflict_count === 0) {
         // 直接合并时携带预览绑定的三方 heads，服务端据此校验 source/target 未在预览后推进。
         const result = await workspaceApi.performMerge(projectId, selectedMr.public_id, {
@@ -238,7 +242,9 @@ export function MergeRequestView({ projectId }: MergeRequestViewProps) {
           merge_base_public_id: preview.merge_base_public_id,
           source_head_public_id: preview.source_head_public_id,
           target_head_public_id: preview.target_head_public_id,
-        });
+          target_model_revision: preview.target_model_revision,
+          policy_revision: preview.policy_revision,
+        }, selectedMr.target_branch_name, preview.target_model_revision);
         await handleMergeSuccess(selectedMr.public_id);
         return result;
       }
@@ -386,6 +392,14 @@ export function MergeRequestView({ projectId }: MergeRequestViewProps) {
                       <h2 className="text-base font-black text-slate-900 truncate">{selectedMr.title}</h2>
                       <span className={cn('rounded-md px-2 py-0.5 text-[11px] font-bold shrink-0', statusClass(selectedMr.status))}>
                         {t(`versionControl.mergeRequest.status.${selectedMr.status}`)}
+                      </span>
+                      <span
+                        className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-500 shrink-0"
+                        title={t('versionControl.mergeRequest.policy.label')}
+                      >
+                        {selectedMr.policy === 'independent_review'
+                          ? t('versionControl.mergeRequest.policy.independentReview')
+                          : t('versionControl.mergeRequest.policy.ownerManaged')}
                       </span>
                     </div>
                     <div className="mt-1 flex items-center gap-2 text-xs text-slate-500">

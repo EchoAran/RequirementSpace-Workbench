@@ -24,6 +24,7 @@ router = APIRouter(
 
 EXPLAIN_ERRORS = {
     "empty_question",
+    "empty_requirements",
     "project_not_found",
     "invalid_node_scope",
     "unsupported_scope_kind",
@@ -46,12 +47,29 @@ async def explain(
     db_session: AsyncSession = Depends(get_session),
     branch: str | None = Query(None),
 ):
-    """Answer a question about the project within the given scope."""
+    """工作区分析需要项目上下文；零项目直接输入只返回分析结果。"""
+    service = _get_service()
+    if request.project_id is None:
+        requirements = (request.requirements or "").strip()
+        if not requirements:
+            raise HTTPException(status_code=400, detail="empty_requirements")
+        async with llm_context_manager(user, db_session, project_id=None):
+            try:
+                return await service.explain_inline(
+                    requirements=requirements,
+                    question=request.question,
+                )
+            except ValueError as error:
+                if str(error) in EXPLAIN_ERRORS:
+                    raise HTTPException(status_code=400, detail=str(error))
+                raise
+
     from backend.api.dependencies.project_access import require_project_member
     owned_project = await require_project_member(request.project_id, user, db_session)
+    if request.scope is None:
+        raise HTTPException(status_code=400, detail="scope_required")
     async with llm_context_manager(user, db_session, project_id=owned_project.id):
         try:
-            service = _get_service()
             return await service.explain(
                 project_id=owned_project.id,
                 scope=request.scope.model_dump(),

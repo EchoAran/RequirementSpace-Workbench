@@ -83,7 +83,7 @@ def test_knowledge_workspace_creation_and_upload_flow(knowledge_test_db):
     assert res.status_code == 201
     workspace_data = res.json()
     workspace_public_id = workspace_data["public_id"]
-    assert workspace_data["owner_user_id"] == user_a_id
+    assert workspace_data["project_public_id"] is None
     assert workspace_data["status"] == "active"
 
     # 2. User B tries to view/upload to A's workspace -> gets 404
@@ -208,6 +208,10 @@ def test_project_knowledge_permissions_and_lifecycle(knowledge_test_db):
             )
             session.add(p)
             await session.commit()
+            from backend.database.model import ProjectMemberModel as _OwnerMember
+            session.add(_OwnerMember(project_id=p.id, user_id=p.owner_user_id, role="owner", status="active"))
+            await session.flush()
+            await session.commit()
             return p.public_id
 
     project_public_id = asyncio.run(seed_project())
@@ -312,6 +316,12 @@ def test_project_knowledge_detailed_permissions(knowledge_test_db):
             pa = ProjectModel(name="Project A", description="", owner_user_id=user_a_id, user_requirements="req")
             pb = ProjectModel(name="Project B", description="", owner_user_id=user_b_id, user_requirements="req")
             session.add_all([pa, pb])
+            await session.flush()
+            from backend.database.model import ProjectMemberModel as _OwnerMember
+            session.add(_OwnerMember(project_id=pa.id, user_id=pa.owner_user_id, role="owner", status="active"))
+            await session.flush()
+            from backend.database.model import ProjectMemberModel as _OwnerMember
+            session.add(_OwnerMember(project_id=pb.id, user_id=pb.owner_user_id, role="owner", status="active"))
             await session.flush()
 
             # Add user_b to Project A as editor
@@ -533,6 +543,10 @@ def test_document_conversion_pipeline(knowledge_test_db):
                 )
                 session.add(p)
                 await session.commit()
+                from backend.database.model import ProjectMemberModel as _OwnerMember
+                session.add(_OwnerMember(project_id=p.id, user_id=p.owner_user_id, role="owner", status="active"))
+                await session.flush()
+                await session.commit()
                 return p.public_id
 
         project_public_id = asyncio.run(seed_project())
@@ -581,6 +595,10 @@ def test_project_knowledge_storage_limit(knowledge_test_db, monkeypatch):
                 user_requirements="reqs",
             )
             session.add(p)
+            await session.commit()
+            from backend.database.model import ProjectMemberModel as _OwnerMember
+            session.add(_OwnerMember(project_id=p.id, user_id=p.owner_user_id, role="owner", status="active"))
+            await session.flush()
             await session.commit()
             return p.public_id
 

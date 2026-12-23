@@ -5,9 +5,24 @@ const API_BASE_URL = rawApiUrl
   ? (rawApiUrl.endsWith('/api') ? rawApiUrl : `${rawApiUrl.replace(/\/$/, '')}/api`)
   : '/api';
 
+export function buildApiUrl(path: string): string {
+  return `${API_BASE_URL}${path.startsWith('/') ? path : `/${path}`}`;
+}
+
+// 显式修订目标：写请求的真实目标可能不是当前查看的分支
+// （MR 合入写目标分支、Shadow 提交与槽位确认写草稿工作区）。
+export interface RevisionTarget {
+  project?: string;
+  branch?: string;
+  // 本次确认的前置修订：写请求携带读取时的版本，优先于共享缓存。
+  // 显式 null 表示本次读取没有修订依据，不借用共享缓存。
+  revision?: number | null;
+}
+
 export interface RequestOptions extends RequestInit {
   params?: Record<string, string | number | boolean | undefined>;
   timeout?: number;
+  revisionTarget?: RevisionTarget;
 }
 
 class HttpError extends Error {
@@ -34,6 +49,7 @@ const unauthorizedCallbacks: Set<UnauthorizedCallback> = new Set();
 // 调用 setRequestBranch，所有随后发出的项目请求自动携带 ?branch=<ref>，无需逐个调用点改参。
 let activeProject: string | undefined;
 let activeBranch: string | undefined;
+let lastResponseModelRevision: number | undefined;
 
 export function setRequestProject(project?: string) {
   activeProject = project;
@@ -84,6 +100,22 @@ export function getRequestModelRevision(): number | undefined {
   return branchRevisions.get(revisionKey(activeProject, activeBranch));
 }
 
+// 显式目标的权威读取结果（例如合入预览返回的目标工作区修订）写入该资源上下文：
+// 只影响被读取的项目/分支，不借用当前查看分支的修订，也不回退到猜测值。
+export function primeRequestModelRevision(
+  project: string | undefined,
+  branch: string | undefined,
+  revision: number,
+) {
+  const key = revisionKey(project, branch);
+  keyEpoch.set(key, ++epochCounter);
+  const previous = branchRevisions.get(key);
+  branchRevisions.set(
+    key,
+    previous === undefined ? revision : Math.max(previous, revision),
+  );
+}
+
 export function clearRequestModelRevisions() {
   globalEpoch = ++epochCounter;
   branchRevisions.clear();
@@ -130,7 +162,7 @@ function triggerUnauthorized() {
 }
 
 export async function request<T>(url: string, options: RequestOptions = {}): Promise<T> {
-  const { params, headers, body, timeout, ...restOptions } = options;
+  const { params, headers, body, timeout, revisionTarget, ...restOptions } = options;
 
   // 0. 注入分支请求上下文：支持 url 自带 query 或 params 传参，安全合并无冗余问号。
   const [basePath, existingQuery] = url.split('?');
@@ -156,13 +188,20 @@ export async function request<T>(url: string, options: RequestOptions = {}): Pro
     'Accept': 'application/json',
   };
   const method = (restOptions.method || 'GET').toUpperCase();
-  // 版本按最终发送目标读取：URL 指向的项目 + 最终 URL query 中的分支
+  // 版本按真实写入目标读取：显式目标优先，其次 URL 指向的项目 + 最终 URL query 中的分支
   // （params 覆盖 URL query，二者都已合并进 searchParams）。
-  const projectAtSend = projectFromPath(basePath) ?? activeProject;
-  const branchAtSend = searchParams.get('branch') ?? activeBranch;
+  const projectAtSend = revisionTarget?.project ?? projectFromPath(basePath) ?? activeProject;
+  const branchAtSend = revisionTarget?.branch ?? searchParams.get('branch') ?? activeBranch;
   const revisionKeyAtSend = revisionKey(projectAtSend, branchAtSend);
   const revisionEpochAtSend = epochOf(revisionKeyAtSend);
-  const revisionAtSend = branchRevisions.get(revisionKeyAtSend);
+  // 调用方显式给出的修订（如本次合入预览的目标修订、任务读取时的修订）优先于共享缓存：
+  // 缓存可能已被同一分支的其它请求推进，不能用它代替本次确认的版本。显式 null 时
+  // 宁可不带修订（服务端 428），也不借用查看分支的缓存。
+  const hasExplicitRevision =
+    revisionTarget !== undefined && 'revision' in revisionTarget;
+  const revisionAtSend = hasExplicitRevision
+    ? (revisionTarget?.revision ?? undefined)
+    : branchRevisions.get(revisionKeyAtSend);
   if (method !== 'GET' && method !== 'HEAD' && revisionAtSend !== undefined) {
     defaultHeaders['X-Model-Revision'] = String(revisionAtSend);
   }
@@ -192,7 +231,14 @@ export async function request<T>(url: string, options: RequestOptions = {}): Pro
 
   try {
     const response = await fetch(fullUrl, config);
-    applyModelRevisionHeader(response, revisionKeyAtSend, revisionEpochAtSend);
+    // 只有在明确知道响应属于哪个分支时才回写修订，避免把其它工作区的版本记到查看分支。
+    if (branchAtSend !== undefined) {
+      applyModelRevisionHeader(response, revisionKeyAtSend, revisionEpochAtSend);
+    }
+    const responseRevision = response.headers.get('x-model-revision');
+    if (responseRevision !== null && Number.isFinite(Number(responseRevision))) {
+      lastResponseModelRevision = Number(responseRevision);
+    }
 
     if (response.status === 204) return undefined as T;
 
@@ -268,6 +314,18 @@ export async function request<T>(url: string, options: RequestOptions = {}): Pro
   }
 }
 
+export function getLastResponseModelRevision(): number | undefined {
+  return lastResponseModelRevision;
+}
+
+export async function requestWithRevision<T>(
+  url: string,
+  options: RequestOptions = {},
+): Promise<{ data: T; modelRevision?: number }> {
+  const data = await request<T>(url, options);
+  return { data, modelRevision: getLastResponseModelRevision() };
+}
+
 export const http = {
   get: <T>(url: string, params?: Record<string, any>, options?: RequestOptions) =>
     request<T>(url, { method: 'GET', params, ...options }),
@@ -277,6 +335,12 @@ export const http = {
 
   put: <T>(url: string, body?: any, options?: RequestOptions) =>
     request<T>(url, { method: 'PUT', body, ...options }),
+
+  putWithRevision: <T>(url: string, body?: any, options?: RequestOptions) =>
+    requestWithRevision<T>(url, { method: 'PUT', body, ...options }),
+
+  postWithRevision: <T>(url: string, body?: any, options?: RequestOptions) =>
+    requestWithRevision<T>(url, { method: 'POST', body, ...options }),
 
   patch: <T>(url: string, body?: any, options?: RequestOptions) =>
     request<T>(url, { method: 'PATCH', body, ...options }),

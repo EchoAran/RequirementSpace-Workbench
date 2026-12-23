@@ -8,7 +8,7 @@ import { cn } from '@/lib/utils';
 import { getNextSuggestionPresentation } from '@/core/nextSuggestionPresentation';
 import { findingTargetIds } from '@/core/findingPresentation';
 import { getFindingText } from '@/core/findingText';
-import { getStageCheckMessage } from '@/core/stageProgressText';
+import { getStageAnalysisMessage, getStageCheckMessage } from '@/core/stageProgressText';
 
 interface StageGuidanceBannerProps {
   stage: 'what' | 'how' | 'scope';
@@ -63,6 +63,7 @@ export function StageGuidanceBanner({ stage }: StageGuidanceBannerProps) {
     || isTransitionSuggestion
   ) ? null : stageNextAction;
   const failedChecks = stageProgressItem?.failedChecks || [];
+  const analysisMessage = getStageAnalysisMessage(stageProgressItem, t);
   const showStageStateNotice = !canAdvance
     && !nextAction
     && (failedChecks.length > 0 || ['blocked', 'analysis_running', 'unlocked_not_started', 'in_progress', 'locked'].includes(stageProgressItem?.statusCode));
@@ -131,6 +132,11 @@ export function StageGuidanceBanner({ stage }: StageGuidanceBannerProps) {
 
   return (
     <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+      {diagnosisButton && stageHealthHints.length === 0 && (
+        <div className="flex justify-end">
+          {diagnosisButton}
+        </div>
+      )}
       {canAdvance && (
         <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-slate-50/60 p-4 md:flex-row md:items-center md:justify-between">
           <div className="min-w-0 space-y-1">
@@ -156,6 +162,11 @@ export function StageGuidanceBanner({ stage }: StageGuidanceBannerProps) {
       {showStageStateNotice && (
         <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4">
           <div className="text-xs font-semibold text-slate-800">{t('stageGuidance.incompleteTitle')}</div>
+          {analysisMessage && (
+            <div className="mt-1 text-xs leading-relaxed text-rose-700" data-testid="stage-analysis-status">
+              {analysisMessage}
+            </div>
+          )}
           <div className="mt-1 text-xs leading-relaxed text-amber-700">
             {getStageCheckMessage(failedChecks[0], t) || t('stageGuidance.incompleteDescription')}
           </div>

@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import Field
+from pydantic import ConfigDict, Field
 
 from backend.api.base_schema import CamelModel
 
@@ -35,6 +35,8 @@ class RuleLinkUpdateRequest(CamelModel):
 
 class RuleLinkResponse(CamelModel):
     """Serialized representation of a rule link."""
+
+    model_config = ConfigDict(extra="allow")
 
     id: int
     logical_uuid: str
@@ -72,6 +74,8 @@ class DomainRuleUpdateRequest(CamelModel):
 
 class DomainRuleResponse(CamelModel):
     """Serialized representation of a domain rule with attached links and child identifiers."""
+
+    model_config = ConfigDict(extra="allow")
 
     id: int
     logical_uuid: str

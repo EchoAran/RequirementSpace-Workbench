@@ -70,6 +70,10 @@ async def test_notification_flow(test_db):
         )
         session.add(project)
         await session.commit()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
+        await session.commit()
         project_public_id = project.public_id
         project_id = project.id
 
@@ -96,6 +100,7 @@ async def test_notification_flow(test_db):
     )
     assert res_task.status_code == 200
     task_id = res_task.json()["id"]
+    task_revision = res_task.headers.get("x-model-revision")
 
     # 2. Log in as assignee and check notifications
     client.cookies.set("auth_session", assignee_cookie)
@@ -115,8 +120,13 @@ async def test_notification_flow(test_db):
         f"/api/projects/{project_public_id}/tasks/{task_id}/decision",
         json={
             "decision": "approve",
-            "note": "Approved by assignee"
-        }
+            "decisionNote": "Approved by assignee"
+        },
+        headers=(
+            {"X-Model-Revision": task_revision}
+            if task_revision is not None
+            else None
+        ),
     )
     assert res_decide.status_code == 200
 

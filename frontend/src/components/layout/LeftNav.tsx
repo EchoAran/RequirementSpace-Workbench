@@ -8,7 +8,7 @@ import {
 import { workspaceApi } from '@/lib/api';
 import { buildProjectRouteWithBranch, buildReadiness, extractWorkspacePage } from '@/core/selectors';
 import { useTranslation } from 'react-i18next';
-import { getStageCheckMessage, getStageStatusLabel } from '@/core/stageProgressText';
+import { getPreviewReadiness, getStageCheckMessage, getStageStatusLabel } from '@/core/stageProgressText';
 
 export function LeftNav() {
   const { t } = useTranslation();
@@ -165,60 +165,22 @@ export function LeftNav() {
             (finding) => finding.stage === stageKey && finding.metadata?.source_type === 'perception_slot',
           );
 
-          let disabledReason = '';
-          if (disabled) {
-            if (stageKey === 'how') {
-              const whatItem = stageProgress.stages.find((s: any) => s.stage === 'what');
-              if (whatItem && !whatItem.unlocked) {
-                disabledReason = t('nav.lockReason.unlockFirst', { stage: t('nav.stageName.what') });
-              } else {
-                disabledReason = t('nav.lockReason.fillRules', { stage: t('nav.stageName.what') });
-              }
-            } else if (stageKey === 'scope') {
-              const howItem = stageProgress.stages.find((s: any) => s.stage === 'how');
-              if (howItem && !howItem.unlocked) {
-                disabledReason = t('nav.lockReason.unlockFirst', { stage: t('nav.stageName.how') });
-              } else {
-                disabledReason = t('nav.lockReason.fillRules', { stage: t('nav.stageName.how') });
-              }
-            }
-          }
-
           return {
             issueCount,
             hasBlockingSlot,
             hasPendingSuggestion,
-            canEnter,
-            statusCode: canEnter ? 'ready_to_enter' : item.statusCode,
-            statusLabel: canEnter ? t('nav.status.ready_to_enter') : getStageStatusLabel(item, t),
-            disabled,
-            disabledReason
+            canEnter: false,
+            statusCode: item.statusCode,
+            statusLabel: getStageStatusLabel(item, t),
+            hasContent: Boolean(item.hasContent),
+            disabled: false,
+            disabledReason: ''
           };
         }
       } else if (path === '/preview') {
-        const whatStage = stageProgress?.stages?.find((s: any) => s.stage === 'what');
-        const howStage = stageProgress?.stages?.find((s: any) => s.stage === 'how');
-        const scopeStage = stageProgress?.stages?.find((s: any) => s.stage === 'scope');
-
-        const isWhatDone = Boolean(
-          whatStage
-            ? whatStage.unlocked && (whatStage.statusCode === 'ready' || whatStage.statusCode === 'ready_to_advance' || whatStage.content_complete || ((ir?.actors || []).length > 0 && (ir?.features || []).length > 0))
-            : ((ir?.actors || []).length > 0 && (ir?.features || []).length > 0)
-        );
-
-        const isHowDone = Boolean(
-          howStage
-            ? howStage.unlocked && (howStage.statusCode === 'ready' || howStage.statusCode === 'ready_to_advance' || howStage.content_complete || ((ir?.flows || []).length > 0 && (ir?.businessObjects || []).length > 0))
-            : ((ir?.flows || []).length > 0 && (ir?.businessObjects || []).length > 0)
-        );
-
-        const isScopeDone = Boolean(
-          scopeStage
-            ? scopeStage.unlocked && (scopeStage.statusCode === 'ready' || scopeStage.statusCode === 'ready_to_advance' || scopeStage.content_complete || (ir?.features || []).some((f: any) => f.scope !== null && f.scope !== undefined))
-            : (ir?.features || []).some((f: any) => f.scope !== null && f.scope !== undefined)
-        );
-
-        const isAllDone = isWhatDone && isHowDone && isScopeDone;
+        // Preview readiness has its own backend gate evaluator (including preview
+        // requirements such as HOW domain rules); never approximate it from counts.
+        const isAllDone = getPreviewReadiness(stageProgress).ready;
 
         if (!isAllDone) {
           return {
@@ -280,29 +242,7 @@ export function LeftNav() {
     };
   };
 
-  const whatStage = stageProgress?.stages?.find((s: any) => s.stage === 'what');
-  const howStage = stageProgress?.stages?.find((s: any) => s.stage === 'how');
-  const scopeStage = stageProgress?.stages?.find((s: any) => s.stage === 'scope');
-
-  const isWhatComplete = Boolean(
-    whatStage
-      ? whatStage.unlocked && (whatStage.statusCode === 'ready' || whatStage.statusCode === 'ready_to_advance' || whatStage.content_complete || ((ir?.actors || []).length > 0 && (ir?.features || []).length > 0))
-      : ((ir?.actors || []).length > 0 && (ir?.features || []).length > 0)
-  );
-
-  const isHowComplete = Boolean(
-    howStage
-      ? howStage.unlocked && (howStage.statusCode === 'ready' || howStage.statusCode === 'ready_to_advance' || howStage.content_complete || ((ir?.flows || []).length > 0 && (ir?.businessObjects || []).length > 0))
-      : ((ir?.flows || []).length > 0 && (ir?.businessObjects || []).length > 0)
-  );
-
-  const isScopeComplete = Boolean(
-    scopeStage
-      ? scopeStage.unlocked && (scopeStage.statusCode === 'ready' || scopeStage.statusCode === 'ready_to_advance' || scopeStage.content_complete || (ir?.features || []).some((f: any) => f.scope !== null && f.scope !== undefined))
-      : (ir?.features || []).some((f: any) => f.scope !== null && f.scope !== undefined)
-  );
-
-  const isAllComplete = isWhatComplete && isHowComplete && isScopeComplete;
+  const isAllComplete = getPreviewReadiness(stageProgress).ready;
 
   const NavItems = [
     { page: '/overview' as const, label: t('nav.overview'), icon: LayoutDashboard },
@@ -332,7 +272,7 @@ export function LeftNav() {
         {NavItems.map((item) => {
           const isActive = resolvedActivePage === item.page;
           const Icon = item.icon;
-          const { issueCount, hasBlockingSlot, hasPendingSuggestion, canEnter, statusCode, statusLabel, disabled, disabledReason } = getCounts(item.page);
+          const { issueCount, hasBlockingSlot, hasPendingSuggestion, canEnter, statusCode, statusLabel, hasContent, disabled, disabledReason } = getCounts(item.page);
           const to = buildProjectRouteWithBranch(ir?.projectId, item.page, branchRef);
           const statusKey = item.page === '/preview' && prototypeStatus === 'failed'
             ? 'preview.full.prototypeFailure'
@@ -341,6 +281,10 @@ export function LeftNav() {
               ? 'nav.status.needs_suggestion'
               : `home.projectStatus.${statusCode}`
             : `nav.status.${statusCode}`;
+          const translatedStatus = t(statusKey) === statusKey ? statusLabel : t(statusKey);
+          const statusText = statusCode === 'locked' && hasContent && statusLabel
+            ? statusLabel
+            : translatedStatus;
 
           const InnerContent = collapsed ? (
              <div className="flex justify-center items-center w-full relative" title={item.label}>
@@ -370,7 +314,7 @@ export function LeftNav() {
                     statusCode === 'locked' ? "bg-slate-100/70 text-slate-400 border-slate-200/50" :
                     "bg-slate-100 text-slate-500 border-slate-200"
                   )}>
-                    {t(statusKey) === statusKey ? statusLabel : t(statusKey)}
+                    {statusText}
                   </span>
                 </div>
               </div>
@@ -386,7 +330,7 @@ export function LeftNav() {
                 ) : (issueCount > 0 || hasBlockingSlot || hasPendingSuggestion) ? (
                   <span className="text-[10px] text-slate-400 font-medium whitespace-nowrap truncate">
                     {item.page === '/preview' ? (
-                      t(statusKey) === statusKey ? statusLabel : t(statusKey)
+                      statusText
                     ) : (
                       <>
                         {issueCount > 0 && t('nav.pendingIssues', { count: issueCount })}

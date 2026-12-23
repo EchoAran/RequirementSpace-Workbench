@@ -242,6 +242,8 @@ export function ScopeAndDelivery() {
   };
 
   const isWorking = isGenerating || isLoading;
+  const kanoGenerationStatus = (ir as any)?.kanoGenerationStatus
+    || (ir?.kanoStatus === 'generating' || ir?.kanoStatus === 'failed' ? ir.kanoStatus : null);
 
   return (
     <div className="flex-1 flex w-full relative">
@@ -263,7 +265,7 @@ export function ScopeAndDelivery() {
                 )}
               </div>
               <div className="flex flex-wrap gap-2">
-                {(!ir?.kanoStatus || ir.kanoStatus === 'missing' || ir.kanoStatus === 'failed') && (
+                {(!ir?.kanoStatus || ir.kanoStatus === 'missing' || ir.kanoStatus === 'failed' || kanoGenerationStatus === 'failed') && (
                   <button
                     onClick={() => void generateScope()}
                     disabled={isWorking}
@@ -274,7 +276,7 @@ export function ScopeAndDelivery() {
                   </button>
                 )}
 
-                {ir?.kanoStatus === 'generating' && (
+                {kanoGenerationStatus === 'generating' && (
                   <button
                     disabled={true}
                     className="flex items-center gap-1.5 text-[10px] bg-slate-100 text-slate-500 font-bold px-3 py-1.5 rounded-xl border border-slate-200/50 cursor-not-allowed"

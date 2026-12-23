@@ -48,12 +48,15 @@ async def seeded_project(db_session) -> int:
     )
     db_session.add(project)
     await db_session.flush()
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    db_session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+    await db_session.flush()
     return project.id
 
 
 @pytest.fixture
 async def seeded_workspace(db_session, seeded_project) -> int:
-    branch = RequirementBranchModel(project_id=seeded_project, name="main")
+    branch = RequirementBranchModel(project_id=seeded_project, responsible_user_id=1, name="main")
     db_session.add(branch)
     await db_session.flush()
     workspace = BranchWorkspaceModel(project_id=seeded_project, branch_id=branch.id)
@@ -878,7 +881,7 @@ async def test_feature_add_uses_selected_branch_through_confirmation(
 ):
     from backend.database.model import ActorModel, FeatureModel, feature_actor_table
 
-    branch = RequirementBranchModel(project_id=seeded_project, name="feature-work")
+    branch = RequirementBranchModel(project_id=seeded_project, responsible_user_id=1, name="feature-work")
     db_session.add(branch)
     await db_session.flush()
     workspace = BranchWorkspaceModel(project_id=seeded_project, branch_id=branch.id)
@@ -973,9 +976,10 @@ async def test_adopted_feature_parent_survives_branch_snapshot_and_restore(
     from backend.api.modules.ai_interaction.ai_add.application.session_draft_handler import AIAddDraftHandler
     from backend.api.modules.version_control.application.workspace_serializer import serialize_workspace
     from backend.api.modules.version_control.application.workspace_restoration import restore_workspace_from_state
+    from backend.application.operations import system_operation
     from backend.database.model import FeatureModel, FeatureRelationModel
 
-    branch = RequirementBranchModel(project_id=seeded_project, name="exploration")
+    branch = RequirementBranchModel(project_id=seeded_project, responsible_user_id=1, name="exploration")
     db_session.add(branch)
     await db_session.flush()
     workspace = BranchWorkspaceModel(project_id=seeded_project, branch_id=branch.id)
@@ -998,12 +1002,17 @@ async def test_adopted_feature_parent_survives_branch_snapshot_and_restore(
     assert relation.workspace_id == workspace.id
     assert relation.parent_feature_id == parent.id
 
-    restored_branch = RequirementBranchModel(project_id=seeded_project, name="restored")
+    restored_branch = RequirementBranchModel(project_id=seeded_project, responsible_user_id=1, name="restored")
     db_session.add(restored_branch)
     await db_session.flush()
     restored = BranchWorkspaceModel(project_id=seeded_project, branch_id=restored_branch.id)
     db_session.add(restored)
     await db_session.flush()
+    system_operation(
+        db_session,
+        operation_id="workspace.restore",
+        resource_scope=f"workspace={restored.id}",
+    )
     await db_session.run_sync(lambda sync: restore_workspace_from_state(sync, restored, state))
     restored_state = await db_session.run_sync(lambda sync: serialize_workspace(sync, restored))
     assert restored_state["feature_relations"] == state["feature_relations"]

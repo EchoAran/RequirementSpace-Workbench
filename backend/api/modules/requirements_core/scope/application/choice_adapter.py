@@ -1,3 +1,5 @@
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from backend.api.modules.decision_workflow.ports.ports import (
     BaseGenerationChoiceAdapter,
     CandidateContext,
@@ -14,6 +16,34 @@ class ScopeGenerationChoiceAdapter(BaseGenerationChoiceAdapter):
     def __init__(self):
         self._service = get_scope_generation_service()
 
+    async def prepare_materialized_input(self, context: CandidateContext) -> object | None:
+        """Load the scope input in a short independent read session.
+
+        Candidate tasks never share or rollback the caller's AsyncSession.
+        """
+        if context.session is None or context.project_id is None or context.workspace_id is None:
+            raise ValueError("scope_input_context_missing")
+        bind = context.session.bind
+        if bind is None:
+            raise ValueError("scope_input_session_unbound")
+        database = getattr(getattr(bind, "url", None), "database", None)
+        if database in (None, "", ":memory:"):
+            # In-memory SQLite (especially StaticPool) owns one connection;
+            # opening a second session would nest BEGIN on that connection.
+            # Reading sequentially on the caller session still happens before
+            # the concurrent fan-out and never calls rollback on it.
+            return await self._service._load_generation_input(
+                project_id=context.project_id,
+                session=context.session,
+                workspace_id=context.workspace_id,
+            )
+        async with AsyncSession(bind=bind, expire_on_commit=False) as read_session:
+            return await self._service._load_generation_input(
+                project_id=context.project_id,
+                session=read_session,
+                workspace_id=context.workspace_id,
+            )
+
     async def generate_candidate(self, context: CandidateContext) -> GenerationCandidate:
         """Generate one scope/Kano candidate."""
         # Full scope can be heavy; limit to 2 candidates
@@ -22,11 +52,12 @@ class ScopeGenerationChoiceAdapter(BaseGenerationChoiceAdapter):
         feedback = context.user_feedback or ""
         combined = f"{strategy_hint}\n{feedback}".strip()
 
+        generation_input = context.materialized_input
+        if generation_input is None:
+            generation_input = await self.prepare_materialized_input(context)
         draft_payload, response_payload = await self._service._generate_preview(
-            project_id=context.project_id,
-            user_feedback=combined,
-            session=context.session,
-            workspace_id=context.workspace_id,
+            generation_input,
+            combined,
         )
 
         scopes = response_payload.get("scopes", [])
@@ -64,12 +95,10 @@ class ScopeGenerationChoiceAdapter(BaseGenerationChoiceAdapter):
             draft=payload, session=session, workspace_id=workspace_id,
         )
         # Update Kano Status to generated (completed)
-        from backend.database.model import BranchWorkspaceModel, ProjectModel
-        project_id = payload["project_id"]
+        from backend.database.model import BranchWorkspaceModel
         ws = await session.get(BranchWorkspaceModel, workspace_id)
         if ws:
             ws.kano_status = "generated"
-            ws.unlocked_stages = "what,how,scope"
 
         from backend.api.modules.requirements_core.public import get_notifier
         await get_notifier().mark_stale(

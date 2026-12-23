@@ -92,6 +92,8 @@ async def member_environment():
             owner_user_id=1,
         ))
         session.add_all([
+            # owner 成员由建项用例显式创建；这里补 owner 行，避免依赖 ORM 插入监听。
+            ProjectMemberModel(project_id=1, user_id=1, role=ProjectMemberRole.OWNER.value, status=ProjectMemberStatus.ACTIVE.value),
             ProjectMemberModel(project_id=1, user_id=5, role=ProjectMemberRole.VIEWER.value, status=ProjectMemberStatus.ACTIVE.value),
             ProjectMemberModel(project_id=1, user_id=6, role=ProjectMemberRole.VIEWER.value, status=ProjectMemberStatus.ACTIVE.value),
         ])
@@ -426,12 +428,12 @@ async def command_environment():
         ])
         await session.flush()
         session.add_all([
-            RequirementBranchModel(id=1, public_id="main", project_id=1, name="main", is_default=True, is_protected=True, created_by_user_id=1),
-            RequirementBranchModel(id=2, public_id="feature", project_id=1, name="feature", is_protected=False, created_by_user_id=1),
-            RequirementBranchModel(id=3, public_id="side", project_id=1, name="side", is_protected=False, created_by_user_id=1),
-            RequirementBranchModel(id=4, public_id="other-main", project_id=2, name="main", is_default=True, is_protected=True, created_by_user_id=1),
-            RequirementBranchModel(id=7, public_id="unconfigured", project_id=3, name="work", is_protected=False, created_by_user_id=2),
-            RequirementBranchModel(id=8, public_id="unconfigured-side", project_id=3, name="side", is_protected=False, created_by_user_id=2),
+            RequirementBranchModel(id=1, public_id="main", project_id=1, name="main", is_default=True, is_protected=True, created_by_user_id=1, responsible_user_id=1),
+            RequirementBranchModel(id=2, public_id="feature", project_id=1, name="feature", is_protected=False, created_by_user_id=1, responsible_user_id=1),
+            RequirementBranchModel(id=3, public_id="side", project_id=1, name="side", is_protected=False, created_by_user_id=1, responsible_user_id=1),
+            RequirementBranchModel(id=4, public_id="other-main", project_id=2, name="main", is_default=True, is_protected=True, created_by_user_id=1, responsible_user_id=1),
+            RequirementBranchModel(id=7, public_id="unconfigured", project_id=3, name="work", is_protected=False, created_by_user_id=2, responsible_user_id=2),
+            RequirementBranchModel(id=8, public_id="unconfigured-side", project_id=3, name="side", is_protected=False, created_by_user_id=2, responsible_user_id=2),
             BranchWorkspaceModel(id=1, project_id=1, branch_id=1),
             BranchWorkspaceModel(id=2, project_id=1, branch_id=2),
             BranchWorkspaceModel(id=3, project_id=1, branch_id=3),
@@ -441,6 +443,10 @@ async def command_environment():
         ])
         await session.flush()
         session.add_all([
+            # owner 成员由建项用例显式创建；这里补齐两个项目的 owner 行。
+            ProjectMemberModel(project_id=1, user_id=1, role=ProjectMemberRole.OWNER.value, status=ProjectMemberStatus.ACTIVE.value),
+            ProjectMemberModel(project_id=2, user_id=1, role=ProjectMemberRole.OWNER.value, status=ProjectMemberStatus.ACTIVE.value),
+            ProjectMemberModel(project_id=3, user_id=2, role=ProjectMemberRole.OWNER.value, status=ProjectMemberStatus.ACTIVE.value),
             ProjectMemberModel(project_id=1, user_id=2, role=ProjectMemberRole.EDITOR.value, status=ProjectMemberStatus.ACTIVE.value),
             ProjectMemberModel(project_id=1, user_id=5, role=ProjectMemberRole.VIEWER.value, status=ProjectMemberStatus.ACTIVE.value),
             ProjectMemberModel(project_id=1, user_id=6, role=ProjectMemberRole.VIEWER.value, status=ProjectMemberStatus.ACTIVE.value),
@@ -515,7 +521,12 @@ async def test_node_status_entry_and_http_share_authorization(command_environmen
         json={"node_kind": "feature", "node_id": 2, "confirmation_status": "confirmed"},
     )
     assert response.status_code == 200, response.text
-    assert response.json() == {"success": True, "confirmation_status": "confirmed"}
+    assert response.json() == {
+        "success": True,
+        "confirmation_status": "confirmed",
+        "decision_task_id": None,
+        "decision_task_ref": None,
+    }
 
     await env.login(5)
     with pytest.raises(ApplicationError) as direct_viewer:

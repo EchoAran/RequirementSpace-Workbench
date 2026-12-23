@@ -19,7 +19,8 @@ import {
   Activity,
   Save,
   Globe,
-  Key
+  Key,
+  Link2
 } from 'lucide-react';
 
 export function AccountSettings() {
@@ -358,7 +359,29 @@ export function AccountSettings() {
           </div>
         </section>
 
-        {/* 2. LLM Config Section */}
+        {/* 2. Delegated connections */}
+        <section className="bg-white rounded-3xl border border-slate-200/60 p-6 sm:p-7 shadow-lg space-y-4">
+          <div className="flex items-center justify-between gap-4 border-b border-slate-100 pb-4">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 bg-indigo-50 border border-indigo-100 rounded-xl flex items-center justify-center text-indigo-600 shadow-sm">
+                <Link2 className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-sm font-extrabold text-slate-800">{t('oauth.connections.title')}</h2>
+                <p className="text-[10px] text-slate-400 font-medium">{t('oauth.connections.manageDescription')}</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => navigate('/connections')}
+              className="shrink-0 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2 text-xs font-bold text-indigo-700 transition-colors hover:bg-indigo-100"
+            >
+              {t('oauth.connections.manage')}
+            </button>
+          </div>
+        </section>
+
+        {/* 3. LLM Config Section */}
         <section className="bg-white rounded-3xl border border-slate-200/60 p-6 sm:p-7 shadow-lg space-y-6">
           <div className="flex items-center gap-3 border-b border-slate-100 pb-4">
             <div className="w-10 h-10 bg-indigo-50 border border-indigo-100 rounded-xl flex items-center justify-center text-indigo-600 shadow-sm">

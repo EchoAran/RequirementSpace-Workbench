@@ -16,10 +16,17 @@ from sqlalchemy.orm import Session, load_only
 from backend.api.modules.version_control.application.branch_service import (
     resolve_branch_context,
 )
+from backend.api.modules.version_control.application.confirmation_metadata import (
+    build_commit_summary as build_metadata_summary,
+    build_confirmation_entries,
+    candidate_entries_from_commit,
+    inherit_confirmations,
+)
 from backend.api.modules.version_control.application.errors import (
     BranchNotFoundError,
     CommitNotFoundError,
     HeadChangedError,
+    WorkspaceRevisionChangedError,
     ProtectedBranchError,
 )
 from backend.api.modules.version_control.application.workspace_restoration import (
@@ -151,11 +158,22 @@ def create_commit(
         )
 
     _resolve_expected_head(db, project_id, branch, req)
+    if (
+        req.expected_model_revision is not None
+        and workspace.model_revision != req.expected_model_revision
+    ):
+        raise WorkspaceRevisionChangedError(
+            "Workspace revision advanced since this edit was loaded; refresh and retry",
+            current_model_revision=workspace.model_revision,
+        )
 
     # 读取工作区完整语义模型并规范化/哈希；提交存储完整状态而非补丁链，便于恢复、Diff 与审计。
     normalized_state = serialize_workspace(db, workspace)
     state_json = to_deterministic_json(normalized_state)
     state_hash = compute_state_hash(state_json)
+    confirmations = build_confirmation_entries(db, workspace.id, normalized_state)
+    counts = build_commit_summary(normalized_state)
+    summary = build_metadata_summary(counts, confirmations)
 
     commit = RequirementCommitModel(
         project_id=project_id,
@@ -164,7 +182,7 @@ def create_commit(
         state_hash=state_hash,
         schema_version=CURRENT_SCHEMA_VERSION,
         author_user_id=user_id,
-        summary_json=build_commit_summary(normalized_state),
+        summary_json=summary,
     )
     db.add(commit)
     db.flush()
@@ -506,6 +524,14 @@ def revert_commit(
     scrub_workspace(db, workspace.id)
     restore_workspace_from_state(db, workspace, state_dict)
     db.flush()
+    inherit_confirmations(
+        db,
+        project_id=project_id,
+        workspace_id=workspace.id,
+        branch_public_id=branch.public_id,
+        normalized_state=state_dict,
+        candidates=candidate_entries_from_commit(target_commit, db),
+    )
 
     # Re-serialization produces the canonical rollback state.
     normalized_state = serialize_workspace(db, workspace)
@@ -523,7 +549,10 @@ def revert_commit(
         state_hash=state_hash,
         schema_version=CURRENT_SCHEMA_VERSION,
         author_user_id=user_id,
-        summary_json=build_commit_summary(normalized_state),
+        summary_json=build_metadata_summary(
+            build_commit_summary(normalized_state),
+            build_confirmation_entries(db, workspace.id, normalized_state),
+        ),
     )
     db.add(commit)
     db.flush()

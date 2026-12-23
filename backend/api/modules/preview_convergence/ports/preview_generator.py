@@ -24,10 +24,19 @@ class PrototypeGenerationServicePort(Protocol):
         project_id: int,
         force_regenerate: bool = False,
         branch_ref: str | None = None,
+        requested_by_user_id: int | None = None,
+        requested_by_connection_id: int | None = None,
+        llm_context: Any = None,
     ) -> PrototypePreviewResponse:
         ...
 
-    def ensure_generation_running(self, preview_id: int, project_id: int) -> None:
+    def ensure_generation_running(
+        self,
+        preview_id: int,
+        project_id: int,
+        *,
+        llm_context: Any = None,
+    ) -> None:
         ...
 
     async def generate_preview(

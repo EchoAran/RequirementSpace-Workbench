@@ -76,8 +76,8 @@ describe('project creation hydration', () => {
       .mockResolvedValueOnce({ public_id: 'workspace-1' } as any)
       .mockResolvedValueOnce({ public_id: 'workspace-2' } as any);
     vi.mocked(workspaceApi.createBlankProject)
-      .mockResolvedValueOnce({ projectId: 'project-1' } as any)
-      .mockResolvedValueOnce({ projectId: 'project-2' } as any);
+      .mockResolvedValueOnce({ projectId: 'project-1', editableBranchId: 'branch-1' } as any)
+      .mockResolvedValueOnce({ projectId: 'project-2', editableBranchId: 'branch-2' } as any);
 
     await useWorkspaceStore.getState().initCreationWorkspace();
     expect(useWorkspaceStore.getState().creationWorkspaceId).toBe('workspace-1');
@@ -89,8 +89,8 @@ describe('project creation hydration', () => {
     expect(useWorkspaceStore.getState().creationWorkspaceId).toBe('workspace-2');
     expect(await useWorkspaceStore.getState().createBlankWorkspace('项目二', '', '需求二')).toBe('project-2');
 
-    expect(workspaceApi.createBlankProject).toHaveBeenNthCalledWith(1, expect.objectContaining({ knowledge_workspace_id: 'workspace-1' }));
-    expect(workspaceApi.createBlankProject).toHaveBeenNthCalledWith(2, expect.objectContaining({ knowledge_workspace_id: 'workspace-2' }));
+    expect(workspaceApi.createBlankProject).toHaveBeenNthCalledWith(1, expect.objectContaining({ knowledge_refs: ['workspace-1'] }));
+    expect(workspaceApi.createBlankProject).toHaveBeenNthCalledWith(2, expect.objectContaining({ knowledge_refs: ['workspace-2'] }));
     expect(useWorkspaceStore.getState().ir?.projectId).toBe('project-2');
     expect(useWorkspaceStore.getState().backendFindingsLoaded).toBe(true);
     expect(useWorkspaceStore.getState().findingsByView.next_action[0].findingId).toContain('project-2');

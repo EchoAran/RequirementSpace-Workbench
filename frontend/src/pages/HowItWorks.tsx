@@ -4,7 +4,7 @@ import { RightObjectPanel } from '@/components/shared/RightObjectPanel';
 import { DraftPreviewModal } from '@/components/shared/DraftPreviewModal';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { Workflow, GitBranch, Sparkles, Check, X, RefreshCw, ChevronDown, ChevronRight, Plus, Trash2, AlertTriangle, AlertCircle, Database, User, Folder, Maximize2, ShieldCheck } from 'lucide-react';
-import { buildProjectRouteWithBranch, buildStepDetail, selectFlowSummary } from '@/core/selectors';
+import { buildStepDetail, selectFlowSummary } from '@/core/selectors';
 import { useLocalStorageState } from '@/lib/useLocalStorageState';
 import { StageGuidanceBanner } from '@/components/shared/StageGuidanceBanner';
 import { ConfirmTransitionModal } from '@/components/shared/ConfirmTransitionModal';
@@ -462,35 +462,6 @@ export function HowItWorks() {
     setActiveDragStepId(null);
     setStepDragStart(null);
   };
-
-  const isWhatComplete = (ir?.actors || []).length > 0 && (ir?.features || []).length > 0;
-
-  if (!isWhatComplete) {
-    return (
-      <div className="flex-1 flex items-center justify-center p-6 bg-slate-50 min-h-[80vh] w-full">
-        <div className="max-w-md w-full bg-white rounded-3xl p-8 border border-slate-200 shadow-lg text-center space-y-6 animate-in fade-in duration-300">
-          <div className="mx-auto w-16 h-16 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-500 shadow-sm animate-pulse">
-            <Workflow className="w-8 h-8" />
-          </div>
-          <div className="space-y-2">
-          <h3 className="text-lg font-black text-slate-900 tracking-tight">{t('how.dependenciesTitle')}</h3>
-            <p className="text-xs text-slate-500 leading-relaxed">
-            {t('how.dependenciesDescription')}
-            </p>
-            <p className="text-xs text-slate-400 leading-relaxed bg-slate-50 p-3 rounded-xl border border-slate-100/60">
-            {t('how.dependenciesAction')}
-            </p>
-          </div>
-          <button
-            onClick={() => navigate(buildProjectRouteWithBranch(ir?.projectId, '/what', useWorkspaceStore.getState().branchRef))}
-            className="w-full py-2.5 px-4 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 transition-colors shadow-sm"
-          >
-            {t('how.goToWhat')}
-          </button>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="flex-1 flex w-full relative">

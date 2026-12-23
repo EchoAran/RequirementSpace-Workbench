@@ -17,7 +17,7 @@ class AcceptanceCriterionUpdateRequest(CamelModel):
 
 
 class AcceptanceCriterionResponse(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+    model_config = ConfigDict(from_attributes=True, extra="allow")
 
     criterion_id: int
     scenario_id: int
@@ -40,7 +40,7 @@ class ScenarioUpdateRequest(CamelModel):
 
 
 class ScenarioResponse(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+    model_config = ConfigDict(from_attributes=True, extra="allow")
 
     scenario_id: int
     feature_id: int

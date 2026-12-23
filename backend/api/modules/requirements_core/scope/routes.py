@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.application.errors import ApplicationError
@@ -9,8 +9,25 @@ from backend.api.dependencies.ownership import (
     require_owned_project as require_owned_project,
     require_project_member,
 )
-from backend.api.modules.project_lifecycle.public import DraftRegenerateRequest
-from backend.api.modules.requirements_core.scope.application.scope_generation_service import ScopeGenerationService
+from backend.api.base_schema import DraftRegenerateRequest
+from backend.api.modules.requirements_core.application.single_operations import (
+    execute_typed_single_operation,
+)
+from backend.api.modules.requirements_core.application.operations import (
+    apply_requirement_operations,
+    stable_ref,
+)
+from backend.api.modules.requirements_core.scope.application.scope_generation_service import (
+    ScopeGenerationRunInvalidated,
+    ScopeGenerationService,
+)
+from backend.api.modules.requirements_core.scope.application.draft_commands import (
+    ScopeDraftCreateAccess,
+    confirm_scope_draft,
+    create_scope_draft,
+    discard_scope_draft,
+    regenerate_scope_draft,
+)
 from backend.api.modules.requirements_core.scope.application.scope_service import ScopeService
 from backend.api.modules.requirements_core.scope.schemas import (
     ScopeGenerationConfirmResponse,
@@ -25,7 +42,13 @@ from backend.api.dependencies.version_control import map_branch_error
 from backend.api.modules.version_control.public import resolve_branch_context
 from backend.application.executor import ApplicationExecutor
 from backend.database.database import get_session
-from backend.database.model import GenerativeDraftModel, ProjectModel, UserModel
+from backend.database.model import (
+    BranchWorkspaceModel,
+    GenerativeDraftModel,
+    ProjectModel,
+    RequirementBranchModel,
+    UserModel,
+)
 
 # 1. Feature-level Scope CRUD Router
 router = APIRouter(
@@ -60,13 +83,15 @@ async def update_feature_scope(
         )
 
     try:
-        ws_id = ws_obj.id
-        return await scope_service.update_scope(
+        return await execute_typed_single_operation(
+            session,
+            action="requirement.feature.scope.update",
             project_id=owned_project.id,
-            feature_id=feature_id,
-            req=request,
-            session=session,
-            workspace_id=ws_id,
+            project_public_id=project_id,
+            workspace_id=ws_obj.id,
+            body=request.model_dump(mode="json") if request else {},
+            path={"project_id": project_id, "feature_id": feature_id},
+            actor_user_id=user.id,
         )
     except ValueError as error:
         err_msg = str(error)
@@ -196,6 +221,34 @@ generation_router = APIRouter(
 
 scope_generation_service = ScopeGenerationService()
 
+
+async def _require_scope_draft_branch_write(
+    draft: GenerativeDraftModel, user: UserModel, session: AsyncSession,
+) -> None:
+    """A draft may only be changed by a current writer of its own branch."""
+    workspace_id = (draft.payload or {}).get("workspace_id")
+    if workspace_id is None:
+        raise HTTPException(status_code=400, detail="draft_workspace_missing")
+    workspace = await session.get(BranchWorkspaceModel, int(workspace_id))
+    if workspace is None or workspace.project_id != draft.project_id:
+        raise HTTPException(status_code=404, detail="draft_not_found")
+    branch = await session.get(RequirementBranchModel, workspace.branch_id)
+    if branch is None:
+        raise HTTPException(status_code=404, detail="draft_not_found")
+    try:
+        _branch, _workspace, perms = await session.run_sync(
+            lambda s: resolve_branch_context(
+                s, draft.project_id, branch.public_id, user.id
+            )
+        )
+    except (ValueError, PermissionError) as error:
+        raise map_branch_error(error)
+    if not perms["can_write"]:
+        raise HTTPException(
+            status_code=403,
+            detail="Branch is read-only or protected; main branch can only be evolved via Merge Requests",
+        )
+
 SCOPES_GENERATION_ERRORS = {
     "project_not_found",
     "empty_features",
@@ -221,6 +274,7 @@ async def create_scope_generation_draft(
     user: UserModel = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
     commit_guard: None = Depends(reject_commit_write),
+    http_request: Request = None,
 ):
     owned_project = await require_project_member(request.project_id, user, session)
     branch_obj, ws_obj, perms = await session.run_sync(
@@ -232,19 +286,27 @@ async def create_scope_generation_draft(
             detail="Branch is read-only or protected; main branch can only be evolved via Merge Requests"
         )
 
-    ws_id = ws_obj.id
+    access = ScopeDraftCreateAccess(
+        project=owned_project,
+        branch=branch_obj,
+        workspace=ws_obj,
+        actor_user_id=user.id,
+        delegation=session.info.get("delegation_scope"),
+    )
     executor = ApplicationExecutor(session)
     async with llm_context_manager(user, session, project_id=owned_project.id):
         try:
             return await executor.execute(
-                lambda: scope_generation_service.create_draft(
-                    project_id=owned_project.id,
-                    owner_user_id=user.id,
-                    session=session,
-                    branch_name=branch_obj.name,
-                    head_commit_id=branch_obj.head_commit_id,
-                    workspace_id=ws_id,
+                lambda: create_scope_draft(
+                    session,
+                    access=access,
                     commit_stage=executor.commit_stage,
+                    service=scope_generation_service,
+                    access_token=getattr(
+                        getattr(http_request, "state", None),
+                        "oauth_access_token",
+                        None,
+                    ),
                 )
             )
         except ValueError as error:
@@ -262,24 +324,41 @@ async def create_scope_generation_draft(
 )
 async def regenerate_scope_generation_draft(
     request: DraftRegenerateRequest | None = None,
+    branch: str | None = Query(None),
     draft: GenerativeDraftModel = Depends(require_owned_generative_draft),
+    user: UserModel = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
     llm_ctx=Depends(get_llm_context),
     commit_guard: None = Depends(reject_commit_write),
+    http_request: Request = None,
 ):
     user_feedback = request.user_feedback if request else None
     draft_id = draft.draft_id
-    owner_user_id = draft.owner_user_id
+    project_internal_id = draft.project_id
     executor = ApplicationExecutor(session)
     try:
         return await executor.execute(
-            lambda: scope_generation_service.regenerate_draft(
+            lambda: regenerate_scope_draft(
+                session,
+                actor_user_id=user.id,
                 draft_id=draft_id,
-                owner_user_id=owner_user_id,
-                session=session,
                 user_feedback=user_feedback,
                 commit_stage=executor.commit_stage,
+                branch_ref=branch,
+                project_internal_id=project_internal_id,
+                delegation=session.info.get("delegation_scope"),
+                service=scope_generation_service,
+                access_token=getattr(
+                    getattr(http_request, "state", None),
+                    "oauth_access_token",
+                    None,
+                ),
             )
+        )
+    except ScopeGenerationRunInvalidated:
+        raise HTTPException(
+            status_code=409,
+            detail="generation_run_invalidated",
         )
     except ValueError as error:
         if str(error) == "draft_not_found":
@@ -307,23 +386,14 @@ async def confirm_scope_generation_draft(
     commit_guard: None = Depends(reject_commit_write),
 ):
     try:
-        branch_obj, ws_obj, perms = await session.run_sync(
-            lambda s: resolve_branch_context(s, draft.project_id, branch, user.id)
-        )
-        if not perms["can_write"]:
-            raise HTTPException(
-                status_code=403,
-                detail="Branch is read-only or protected; main branch can only be evolved via Merge Requests"
-            )
-
-        ws_id = ws_obj.id
-        return await scope_generation_service.confirm_draft(
+        return await confirm_scope_draft(
+            session,
+            actor_user_id=user.id,
             draft_id=draft.draft_id,
-            owner_user_id=draft.owner_user_id,
-            session=session,
-            branch_name=branch_obj.name if branch_obj else None,
-            head_commit_id=branch_obj.head_commit_id if branch_obj else None,
-            workspace_id=ws_id,
+            requested_branch_ref=branch,
+            project_internal_id=draft.project_id,
+            delegation=session.info.get("delegation_scope"),
+            service=scope_generation_service,
         )
     except ValueError as error:
         err_msg = str(error)
@@ -350,12 +420,18 @@ async def confirm_scope_generation_draft(
     response_model=ScopeGenerationDraftDiscardResponse,
 )
 async def discard_scope_generation_draft(
+    branch: str | None = Query(None),
     draft: GenerativeDraftModel = Depends(require_owned_generative_draft),
+    user: UserModel = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
     commit_guard: None = Depends(reject_commit_write),
 ):
-    return await scope_generation_service.discard_draft(
+    return await discard_scope_draft(
+        session,
+        actor_user_id=user.id,
         draft_id=draft.draft_id,
-        owner_user_id=draft.owner_user_id,
-        session=session,
+        branch_ref=branch,
+        project_internal_id=draft.project_id,
+        delegation=session.info.get("delegation_scope"),
+        service=scope_generation_service,
     )

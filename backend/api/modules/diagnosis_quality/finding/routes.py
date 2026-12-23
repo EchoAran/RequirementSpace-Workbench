@@ -16,9 +16,8 @@ from backend.api.modules.diagnosis_quality.finding.schemas import (
 )
 from backend.api.dependencies.version_control import reject_commit_write
 from backend.api.dependencies.version_control import map_branch_error
-from backend.api.modules.version_control.public import (
-    resolve_branch_context,
-)
+from backend.api.modules.version_control.public import resolve_branch_context
+from backend.application.errors import ApplicationError
 from backend.database.database import get_session
 from backend.database.model import ProjectModel, UserModel
 
@@ -126,36 +125,28 @@ async def update_project_finding_status(
     branch: str | None = Query(None),
     user: UserModel = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
-    owned_project: ProjectModel = Depends(require_project_member),
     commit_guard: None = Depends(reject_commit_write),
 ):
     try:
-        _branch_obj, ws_obj, perms = await session.run_sync(
-            lambda s: resolve_branch_context(s, owned_project.id, branch, user.id)
-        )
-    except (ValueError, PermissionError) as error:
-        raise map_branch_error(error)
-
-    if not perms["can_write"]:
-        raise HTTPException(
-            status_code=403,
-            detail="Branch is read-only or protected; main branch can only be evolved via Merge Requests"
+        from backend.api.modules.diagnosis_quality.public import (
+            update_finding_status_command,
         )
 
-    try:
-        ws_id = ws_obj.id
-        res = await finding_service.set_finding_status(
-            project_id=owned_project.id,
+        res = await update_finding_status_command(
+            session=session,
+            project_public_id=project_id,
+            user_id=user.id,
+            branch_ref=branch,
             finding_id=request.finding_id,
             status=request.status,
-            session=session,
-            workspace_id=ws_id,
         )
         return FindingStatusUpdateResponse(
-            project_id=owned_project.public_id,
+            project_id=project_id,
             finding_id=res["finding_id"],
             status=res["status"],
         )
+    except ApplicationError:
+        raise
     except ValueError as error:
         if str(error) == "project_not_found":
             raise HTTPException(

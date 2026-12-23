@@ -9,7 +9,14 @@ from backend.api.dependencies.ownership import (
     require_owned_project as require_owned_project,
     require_project_member,
 )
-from backend.api.modules.project_lifecycle.public import DraftRegenerateRequest
+from backend.api.base_schema import DraftRegenerateRequest
+from backend.api.modules.requirements_core.application.single_operations import (
+    execute_typed_single_operation,
+)
+from backend.api.modules.requirements_core.application.operations import (
+    apply_requirement_operations,
+    stable_ref,
+)
 from backend.api.modules.requirements_core.feature.application.feature_generation_service import (
     FeatureGenerationService,
 )
@@ -96,12 +103,15 @@ async def create_feature(
         raise HTTPException(status_code=403, detail="Branch is read-only or protected for current user")
 
     try:
-        ws_id = ws_obj.id
-        return await feature_service.create_feature(
+        return await execute_typed_single_operation(
+            session,
+            action="requirement.feature.create",
             project_id=owned_project.id,
-            req=request,
-            session=session,
-            workspace_id=ws_id,
+            project_public_id=project_id,
+            workspace_id=ws_obj.id,
+            body=request.model_dump(mode="json") if request else {},
+            path={"project_id": project_id},
+            actor_user_id=user.id,
         )
     except ValueError as error:
         raise HTTPException(
@@ -141,13 +151,15 @@ async def update_feature(
         raise HTTPException(status_code=403, detail="Branch is read-only or protected for current user")
 
     try:
-        ws_id = ws_obj.id
-        return await feature_service.update_feature(
+        return await execute_typed_single_operation(
+            session,
+            action="requirement.feature.update",
             project_id=owned_project.id,
-            feature_id=feature_id,
-            req=request,
-            session=session,
-            workspace_id=ws_id,
+            project_public_id=project_id,
+            workspace_id=ws_obj.id,
+            body=request.model_dump(mode="json") if request else {},
+            path={"project_id": project_id, "feature_id": feature_id},
+            actor_user_id=user.id,
         )
     except ValueError as error:
         err_msg = str(error)
@@ -190,12 +202,15 @@ async def delete_feature(
         raise HTTPException(status_code=403, detail="Branch is read-only or protected for current user")
 
     try:
-        ws_id = ws_obj.id
-        return await feature_service.delete_feature(
+        return await execute_typed_single_operation(
+            session,
+            action="requirement.feature.delete",
             project_id=owned_project.id,
-            feature_id=feature_id,
-            session=session,
-            workspace_id=ws_id,
+            project_public_id=project_id,
+            workspace_id=ws_obj.id,
+            body={},
+            path={"project_id": project_id, "feature_id": feature_id},
+            actor_user_id=user.id,
         )
     except ValueError as error:
         raise HTTPException(

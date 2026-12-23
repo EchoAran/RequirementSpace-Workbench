@@ -27,6 +27,7 @@ from backend.api.modules.decision_workflow.choice_group.application.contracts im
 from backend.api.modules.decision_workflow.choice_group.schemas import (
     ChoiceActionResponse,
     ChoiceGroupResponse,
+    OperationsChoiceSubmitRequest,
 )
 from backend.api.modules.decision_workflow.draft_store import (
     GenerativeDraftStore,
@@ -55,6 +56,7 @@ __all__ = [
     "GenerationChoiceService",
     "GenerationChoiceSettings",
     "GenerativeDraftStore",
+    "OperationsChoiceSubmitRequest",
     "RejectChoiceCommand",
     "RejectChoiceRequest",
     "build_choice_group_response",

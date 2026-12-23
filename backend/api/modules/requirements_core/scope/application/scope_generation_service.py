@@ -10,9 +10,9 @@ from backend.core.generators.scopes_generator import (
 )
 from backend.core.notifier import get_notifier
 from backend.schemas import FeatureNode
-from backend.services.binary_conversion_service import (
-    BinaryConversionError,
-    BinaryConversionService,
+
+from backend.api.modules.requirements_core.generation_context import (
+    load_generation_project_public_id,
 )
 
 from .scope_generation_context import load_scope_generation_context
@@ -28,6 +28,13 @@ class ScopeGenerationInput:
     leaf_feature_nodes: list[FeatureNode]
 
 
+class ScopeGenerationRunInvalidated(ValueError):
+    """A discarded/adopted/superseded draft run cannot publish its result."""
+
+    def __init__(self) -> None:
+        super().__init__("generation_run_invalidated")
+
+
 class ScopeGenerationService:
     _valid_scope_statuses = {
         "CURRENT",
@@ -41,6 +48,102 @@ class ScopeGenerationService:
     def __init__(self):
         self._scopes_generator = ScopesGenerator()
 
+    async def _start_kano_generation(
+        self,
+        session,
+        workspace_id: int,
+        draft_id: str,
+        *,
+        owner_user_id: int | None = None,
+        project_id: int | None = None,
+        bind_existing_draft: bool = False,
+    ) -> str:
+        from backend.database.model import BranchWorkspaceModel
+
+        ws = (
+            await session.execute(
+                select(BranchWorkspaceModel)
+                .where(BranchWorkspaceModel.id == workspace_id)
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one_or_none()
+        if ws is None:
+            raise ValueError("project_not_found")
+        run_id = uuid4().hex
+        if bind_existing_draft:
+            from backend.api.modules.decision_workflow.public import GenerativeDraftStore
+
+            if project_id is None or owner_user_id is None or not await GenerativeDraftStore.bind_generation_run(
+                draft_id=draft_id,
+                owner_user_id=owner_user_id,
+                project_id=project_id,
+                run_id=run_id,
+                session=session,
+            ):
+                raise ValueError("draft_not_found")
+        ws.kano_generation_status = "generating"
+        ws.kano_generation_run_id = run_id
+        ws.kano_generation_draft_id = draft_id
+        return run_id
+
+    @staticmethod
+    async def _finish_kano_generation(
+        session, workspace_id: int, draft_id: str, run_id: str,
+    ) -> bool:
+        """Mark this run ready only if it still owns the workspace run.
+
+        Formal ``kano_status`` is never read or restored here: a user may have
+        skipped, reset, or adopted a scope result while generation was running.
+        """
+        from backend.database.model import BranchWorkspaceModel
+
+        ws = (
+            await session.execute(
+                select(BranchWorkspaceModel)
+                .where(BranchWorkspaceModel.id == workspace_id)
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one_or_none()
+        if (
+            ws is None
+            or ws.kano_generation_run_id != run_id
+            or ws.kano_generation_draft_id != draft_id
+        ):
+            return False
+        ws.kano_generation_status = "draft_ready"
+        ws.kano_generation_run_id = None
+        return True
+
+    @staticmethod
+    async def _fail_kano_generation(
+        session, workspace_id: int, draft_id: str, run_id: str,
+        *, clear_draft_run: bool = False,
+    ) -> None:
+        from backend.database.model import BranchWorkspaceModel
+
+        ws = (
+            await session.execute(
+                select(BranchWorkspaceModel)
+                .where(BranchWorkspaceModel.id == workspace_id)
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one_or_none()
+        if (
+            ws is not None
+            and ws.kano_generation_run_id == run_id
+            and ws.kano_generation_draft_id == draft_id
+        ):
+            ws.kano_generation_status = "failed"
+            ws.kano_generation_run_id = None
+        if clear_draft_run:
+            from backend.api.modules.decision_workflow.public import GenerativeDraftStore
+
+            await GenerativeDraftStore.clear_generation_run_if_owned(
+                draft_id=draft_id,
+                run_id=run_id,
+                session=session,
+            )
+
     async def create_draft(
         self,
         project_id: int,
@@ -51,15 +154,13 @@ class ScopeGenerationService:
         *,
         workspace_id: int,
         commit_stage: Callable[[], Awaitable[None]],
+        authorize_publish: Callable[[], Awaitable[None]] | None = None,
     ) -> dict:
         from backend.database.model import BranchWorkspaceModel
 
-        # 阶段 1：在短事务内写入 generating、物化生成输入，然后结束读取事务释放连接。
-        ws_res = await session.execute(select(BranchWorkspaceModel).where(BranchWorkspaceModel.id == workspace_id))
-        ws = ws_res.scalar_one_or_none()
-        if ws is None:
-            raise ValueError("project_not_found")
-        ws.kano_status = "generating"
+        # 阶段 1：只写生成运行状态，正式 kano_status 保持不变；物化输入后释放连接。
+        draft_id = uuid4().hex
+        run_id = await self._start_kano_generation(session, workspace_id, draft_id)
         generation_input = await self._load_generation_input(
             project_id=project_id,
             session=session,
@@ -70,12 +171,12 @@ class ScopeGenerationService:
 
         try:
             # 阶段 2：不持有数据库连接执行外部生成。
-            draft_id = uuid4().hex
-
             draft_payload, response_payload = await self._generate_preview(
                 generation_input=generation_input,
                 user_feedback=None,
             )
+            if authorize_publish is not None:
+                await authorize_publish()
 
             draft_payload["draft_id"] = draft_id
             draft_payload["workspace_id"] = workspace_id
@@ -86,31 +187,46 @@ class ScopeGenerationService:
             response_payload["head_commit_id"] = head_commit_id
 
             from backend.api.modules.decision_workflow.public import GenerativeDraftStore
-            await GenerativeDraftStore.save_draft(
-                project_id=project_id,
-                draft_id=draft_id,
-                draft_type="scope",
-                payload=draft_payload,
-                owner_user_id=owner_user_id,
-                session=session,
+            ws_res = await session.execute(
+                select(BranchWorkspaceModel)
+                .where(BranchWorkspaceModel.id == workspace_id)
+                .execution_options(populate_existing=True)
             )
-
-            # 阶段 3：短事务保存结果与完成状态；由 ApplicationExecutor 在操作返回后提交。
-            ws_res = await session.execute(select(BranchWorkspaceModel).where(BranchWorkspaceModel.id == workspace_id))
             ws = ws_res.scalar_one_or_none()
-            if ws:
-                ws.kano_status = "missing"
+            owned_run = (
+                ws is not None
+                and ws.kano_generation_draft_id == draft_id
+                and ws.kano_generation_run_id == run_id
+            )
+            same_draft_superseded = (
+                ws is not None
+                and ws.kano_generation_draft_id == draft_id
+                and ws.kano_generation_run_id != run_id
+            )
+            if not same_draft_superseded:
+                await GenerativeDraftStore.save_draft(
+                    project_id=project_id,
+                    draft_id=draft_id,
+                    draft_type="scope",
+                    payload=draft_payload,
+                    owner_user_id=owner_user_id,
+                    session=session,
+                )
+            if owned_run:
+                await self._finish_kano_generation(session, workspace_id, draft_id, run_id)
+            elif same_draft_superseded:
+                raise ValueError("stale_kano_generation")
 
             await session.flush()
 
+            response_payload["project_id"] = await load_generation_project_public_id(
+                session, project_id
+            )
             return response_payload
         except Exception:
             # 失败状态由独立的短事务保存，不提交生成结果或任何部分写入。
             await session.rollback()
-            ws_res = await session.execute(select(BranchWorkspaceModel).where(BranchWorkspaceModel.id == workspace_id))
-            ws = ws_res.scalar_one_or_none()
-            if ws:
-                ws.kano_status = "failed"
+            await self._fail_kano_generation(session, workspace_id, draft_id, run_id)
             await session.flush()
             await commit_stage()
             raise
@@ -123,25 +239,27 @@ class ScopeGenerationService:
         session,
         *,
         commit_stage: Callable[[], Awaitable[None]],
+        authorize_publish: Callable[[], Awaitable[None]] | None = None,
     ) -> dict:
-        from backend.database.model import ProjectModel
         draft = await self._get_draft(draft_id, owner_user_id, session)
         project_id = draft["project_id"]
+        workspace_id = draft.get("workspace_id")
+        if workspace_id is None:
+            raise ValueError("project_not_found")
 
-        # 阶段 1：在短事务内写入 generating、物化生成输入，然后结束读取事务释放连接。
-        project_res = await session.execute(
-            select(ProjectModel).where(
-                ProjectModel.id == project_id,
-                ProjectModel.owner_user_id == owner_user_id,
-            )
+        # 阶段 1：只写生成运行状态，正式 kano_status 保持不变。
+        run_id = await self._start_kano_generation(
+            session,
+            workspace_id,
+            draft_id,
+            owner_user_id=owner_user_id,
+            project_id=project_id,
+            bind_existing_draft=True,
         )
-        project = project_res.scalar_one_or_none()
-        if project:
-            project.kano_status = "generating"
         generation_input = await self._load_generation_input(
             project_id=project_id,
             session=session,
-            workspace_id=draft["workspace_id"],
+            workspace_id=workspace_id,
         )
         await session.flush()
         await commit_stage()
@@ -152,45 +270,61 @@ class ScopeGenerationService:
                 generation_input=generation_input,
                 user_feedback=user_feedback,
             )
+            if authorize_publish is not None:
+                await authorize_publish()
 
             draft_payload["draft_id"] = draft_id
-            draft_payload["workspace_id"] = draft["workspace_id"]
+            draft_payload["workspace_id"] = workspace_id
+            draft_payload["branch_name"] = draft.get("branch_name")
+            draft_payload["head_commit_id"] = draft.get("head_commit_id")
             response_payload["draft_id"] = draft_id
+            response_payload["branch_name"] = draft.get("branch_name")
+            response_payload["head_commit_id"] = draft.get("head_commit_id")
 
             from backend.api.modules.decision_workflow.public import GenerativeDraftStore
-            await GenerativeDraftStore.save_draft(
+            from backend.database.model import BranchWorkspaceModel
+            ws = (
+                await session.execute(
+                    select(BranchWorkspaceModel)
+                    .where(BranchWorkspaceModel.id == workspace_id)
+                    .execution_options(populate_existing=True)
+                )
+            ).scalar_one_or_none()
+            owned_run = (
+                ws is not None
+                and ws.kano_generation_draft_id == draft_id
+                and ws.kano_generation_run_id == run_id
+            )
+            updated = await GenerativeDraftStore.update_draft(
                 project_id=project_id,
                 draft_id=draft_id,
                 draft_type="scope",
                 payload=draft_payload,
                 owner_user_id=owner_user_id,
                 session=session,
+                expected_run_id=run_id,
             )
-
-            # 阶段 3：短事务保存结果与完成状态；由 ApplicationExecutor 在操作返回后提交。
-            project_res = await session.execute(
-                select(ProjectModel).where(
-                    ProjectModel.id == project_id,
-                    ProjectModel.owner_user_id == owner_user_id,
-                )
-            )
-            project = project_res.scalar_one()
-            project.kano_status = "missing"
+            if not updated:
+                raise ScopeGenerationRunInvalidated()
+            if owned_run:
+                await self._finish_kano_generation(session, workspace_id, draft_id, run_id)
             await session.flush()
 
+            response_payload["project_id"] = await load_generation_project_public_id(
+                session, project_id
+            )
             return response_payload
+        except ScopeGenerationRunInvalidated:
+            # The draft was discarded/adopted/superseded while the model ran;
+            # do not save anything or mutate the newer run/formal decision.
+            await session.rollback()
+            raise
         except Exception:
             # 失败状态由独立的短事务保存，不提交生成结果或任何部分写入。
             await session.rollback()
-            project_res = await session.execute(
-                select(ProjectModel).where(
-                    ProjectModel.id == project_id,
-                    ProjectModel.owner_user_id == owner_user_id,
-                )
+            await self._fail_kano_generation(
+                session, workspace_id, draft_id, run_id, clear_draft_run=True,
             )
-            project = project_res.scalar_one_or_none()
-            if project:
-                project.kano_status = "failed"
             await session.flush()
             await commit_stage()
             raise
@@ -205,7 +339,6 @@ class ScopeGenerationService:
         *,
         workspace_id: int,
     ) -> dict:
-        from backend.database.model import ProjectModel
         draft = await self._get_draft(draft_id, owner_user_id, session)
         project_id = draft["project_id"]
 
@@ -232,11 +365,14 @@ class ScopeGenerationService:
         from backend.database.model import BranchWorkspaceModel
 
 
-        # Set kano_status to generated
+        # 正式采纳写入 formal Kano 状态；若正在使用同一草稿，则使旧回调失效。
         ws_res = await session.execute(select(BranchWorkspaceModel).where(BranchWorkspaceModel.id == workspace_id))
         ws = ws_res.scalar_one_or_none()
         if ws:
             ws.kano_status = "generated"
+            if ws.kano_generation_draft_id == draft_id:
+                ws.kano_generation_status = None
+                ws.kano_generation_run_id = None
 
         await session.flush()
 
@@ -251,22 +387,19 @@ class ScopeGenerationService:
         owner_user_id: int,
         session,
     ) -> dict:
-        from backend.database.model import ProjectModel
+        from backend.database.model import BranchWorkspaceModel
+        draft = None
         try:
             draft = await self._get_draft(draft_id, owner_user_id, session)
-            project_id = draft["project_id"]
-            project_res = await session.execute(
-                select(ProjectModel).where(
-                    ProjectModel.id == project_id,
-                    ProjectModel.owner_user_id == owner_user_id,
-                )
-            )
-            project = project_res.scalar_one_or_none()
-            if project:
-                project.kano_status = "missing"
-                await session.flush()
         except ValueError:
             pass
+
+        if draft is not None and draft.get("workspace_id") is not None:
+            workspace = await session.get(BranchWorkspaceModel, draft["workspace_id"])
+            if workspace and workspace.kano_generation_draft_id == draft_id:
+                # 只清理该草稿的临时运行状态，绝不改 formal kano_status。
+                workspace.kano_generation_status = None
+                workspace.kano_generation_run_id = None
 
         from backend.api.modules.decision_workflow.public import GenerativeDraftStore
         await GenerativeDraftStore.delete_draft(draft_id, owner_user_id, session)
@@ -488,77 +621,96 @@ class ScopeGenerationService:
         session,
         workspace_id: int,
     ) -> dict:
+        from backend.api.modules.requirements_core.application.operations import (
+            apply_requirement_operations,
+        )
         from backend.database.model import FeatureModel, ScopeModel
-
 
         project_id = draft["project_id"]
         scopes = draft["scopes"]
-        feature_ids = [
-            item["feature_id"]
-            for item in scopes
-        ]
+        feature_ids = {item["feature_id"] for item in scopes}
 
-        stmt = select(ScopeModel).join(FeatureModel, ScopeModel.feature_id == FeatureModel.id).where(ScopeModel.feature_id.in_(feature_ids))
-        stmt = stmt.where(FeatureModel.workspace_id == workspace_id)
+        feature_uuids = dict(
+            (
+                await session.execute(
+                    select(FeatureModel.id, FeatureModel.logical_uuid).where(
+                        FeatureModel.id.in_(feature_ids),
+                        FeatureModel.workspace_id == workspace_id,
+                    )
+                )
+            ).all()
+        )
+        missing = feature_ids - set(feature_uuids)
+        if missing:
+            raise ValueError("feature_not_found")
 
-        existing_result = await session.execute(stmt)
-        existing_scope_map = {
-            scope.feature_id: scope
-            for scope in existing_result.scalars().all()
+        existing = set(
+            (
+                await session.execute(
+                    select(ScopeModel.feature_id)
+                    .join(FeatureModel, ScopeModel.feature_id == FeatureModel.id)
+                    .where(
+                        ScopeModel.feature_id.in_(feature_ids),
+                        FeatureModel.workspace_id == workspace_id,
+                    )
+                )
+            ).scalars().all()
+        )
+
+        feature_ref = {
+            feature_id: {"kind": "feature", "logical_uuid": logical_uuid}
+            for feature_id, logical_uuid in feature_uuids.items()
         }
-
+        operations: list[dict] = []
         for item in scopes:
-            try:
-                positive_picture = (
-                    BinaryConversionService.base64_to_bytes(
-                        item["positive_picture_base64"]
-                    )
-                    if item.get("positive_picture_base64")
-                    else None
+            fields = {
+                "status": item["scope_status"],
+                "reason": item["reason"],
+                "positive_summary": item.get("positive_summary") or "",
+                "negative_summary": item.get("negative_summary") or "",
+                # 空串表示清空既有图片，与草稿确认的覆盖语义一致。
+                "positive_picture_base64": item.get("positive_picture_base64") or "",
+                "negative_picture_base64": item.get("negative_picture_base64") or "",
+                "kano_category": item.get("kano_category") or "",
+                "kano_category_name": item.get("kano_category_name") or "",
+            }
+            if item["feature_id"] in existing:
+                operations.append(
+                    {
+                        "op": "update",
+                        "kind": "scope",
+                        "ref": feature_ref[item["feature_id"]],
+                        "fields": fields,
+                    }
                 )
-                negative_picture = (
-                    BinaryConversionService.base64_to_bytes(
-                        item["negative_picture_base64"]
-                    )
-                    if item.get("negative_picture_base64")
-                    else None
-                )
-            except BinaryConversionError as error:
-                raise ValueError("invalid_picture_base64") from error
-
-            scope_model = existing_scope_map.get(item["feature_id"])
-
-            if scope_model is None:
-                scope_model = ScopeModel(
-                    workspace_id=workspace_id,
-                    feature_id=item["feature_id"],
-                    status=item["scope_status"],
-                    positive_summary=item.get("positive_summary") or "",
-                    negative_summary=item.get("negative_summary") or "",
-                    positive_picture=positive_picture,
-                    negative_picture=negative_picture,
-                    reason=item["reason"],
-                    kano_category=item.get("kano_category"),
-                    kano_category_name=item.get("kano_category_name"),
-                    confirmation_status='ai_assumption',
-                )
-                session.add(scope_model)
                 continue
+            operations.append(
+                {
+                    "op": "create",
+                    "kind": "scope",
+                    "fields": {**fields, "feature": feature_ref[item["feature_id"]]},
+                }
+            )
 
-            scope_model.workspace_id = workspace_id
-            scope_model.status = item["scope_status"]
-            scope_model.positive_summary = item.get("positive_summary") or ""
-            scope_model.negative_summary = item.get("negative_summary") or ""
-            scope_model.positive_picture = positive_picture
-            scope_model.negative_picture = negative_picture
-            scope_model.reason = item["reason"]
-            scope_model.kano_category = item.get("kano_category")
-            scope_model.kano_category_name = item.get("kano_category_name")
+        await apply_requirement_operations(
+            session,
+            project_id=project_id,
+            workspace_id=workspace_id,
+            operations=operations,
+            confirmation_status="ai_assumption",
+        )
 
-        await session.flush()
+        from backend.database.model import ProjectModel
+
+        project_public_id = await session.scalar(
+            select(ProjectModel.public_id).where(ProjectModel.id == project_id)
+        )
+        if project_public_id is None:
+            raise ValueError("project_not_found")
 
         return {
-            "project_id": project_id,
+            # 对外结果使用项目 public_id：草稿载荷保存的是写库用的主键。
+            "project_id": str(project_public_id),
             "scope_count": len(scopes),
             "message": "scopes_created",
         }

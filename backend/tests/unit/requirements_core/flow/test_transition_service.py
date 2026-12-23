@@ -54,9 +54,12 @@ async def _setup_workspace_and_flow(session: AsyncSession):
     project = ProjectModel(owner_user_id=1, name="Test Project", description="Desc", user_requirements="Reqs")
     session.add(project)
     await session.flush()
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+    await session.flush()
 
     branch = RequirementBranchModel(
-        project_id=project.id,
+        project_id=project.id, responsible_user_id=1,
         name="main",
     )
     session.add(branch)
@@ -229,7 +232,7 @@ async def test_cross_boundary_step_rejection(async_session: AsyncSession):
     project, workspace, flow, step1, _, _ = await _setup_workspace_and_flow(async_session)
 
     foreign_branch = RequirementBranchModel(
-        project_id=project.id,
+        project_id=project.id, responsible_user_id=1,
         name="foreign-branch",
     )
     async_session.add(foreign_branch)
@@ -284,6 +287,9 @@ async def test_cross_boundary_rule_rejection(async_session: AsyncSession):
 
     other_project = ProjectModel(owner_user_id=1, name="Other Project", description="", user_requirements="")
     async_session.add(other_project)
+    await async_session.flush()
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    async_session.add(_OwnerMember(project_id=other_project.id, user_id=other_project.owner_user_id, role="owner", status="active"))
     await async_session.flush()
 
     foreign_rule = DomainRuleModel(
@@ -372,9 +378,12 @@ async def test_rule_link_cross_workspace_isolation(async_session: AsyncSession):
     project = ProjectModel(owner_user_id=1, name="Isolation Project", description="Desc", user_requirements="Reqs")
     async_session.add(project)
     await async_session.flush()
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    async_session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+    await async_session.flush()
 
-    branch1 = RequirementBranchModel(project_id=project.id, name="branch-1")
-    branch2 = RequirementBranchModel(project_id=project.id, name="branch-2")
+    branch1 = RequirementBranchModel(project_id=project.id, responsible_user_id=1, name="branch-1")
+    branch2 = RequirementBranchModel(project_id=project.id, responsible_user_id=1, name="branch-2")
     async_session.add_all([branch1, branch2])
     await async_session.flush()
 

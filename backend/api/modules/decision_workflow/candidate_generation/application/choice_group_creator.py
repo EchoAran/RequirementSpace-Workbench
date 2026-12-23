@@ -381,21 +381,31 @@ async def _run_candidates(
     run_candidate_generation,
     workspace_id: int,
 ) -> CandidateRunResult:
+    base_context = CandidateContext(
+        index=0,
+        strategy="balanced",
+        user_feedback=user_feedback,
+        target=target,
+        project_id=project_id,
+        session=session,
+        workspace_id=workspace_id,
+    )
+    # Materialize adapter inputs once, before the concurrent fan-out. The
+    # adapter owns any short-lived read session and releases it before models
+    # run; candidate tasks never share the request session.
+    # Only invoke a method actually declared by the adapter class/type;
+    # MagicMock/dummy adapters otherwise synthesize a non-awaitable attribute.
+    if getattr(type(plan.adapter), "prepare_materialized_input", None) is not None:
+        base_context.materialized_input = (
+            await plan.adapter.prepare_materialized_input(base_context)
+        )
     return await run_candidate_generation(
         count=plan.run_count,
         max_concurrency=plan.candidate_concurrency,
         timeout_seconds=plan.candidate_timeout,
         generate_one=plan.adapter.generate_candidate,
         progress_callback=progress_callback,
-        base_context=CandidateContext(
-            index=0,
-            strategy="balanced",
-            user_feedback=user_feedback,
-            target=target,
-            project_id=project_id,
-            session=session,
-            workspace_id=workspace_id,
-        ),
+        base_context=base_context,
         resolved_strategies=plan.resolved_strategies,
     )
 

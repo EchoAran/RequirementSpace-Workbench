@@ -159,6 +159,8 @@ def test_merge_conflict_detected_by_preview(sync_db_session, merge_project, capl
                 merge_base_public_id=preview.merge_base_public_id,
                 source_head_public_id=preview.source_head_public_id,
                 target_head_public_id=preview.target_head_public_id,
+                target_model_revision=preview.target_model_revision,
+                policy_revision=preview.policy_revision,
             ),
             user_id=project.owner_user_id,
         )

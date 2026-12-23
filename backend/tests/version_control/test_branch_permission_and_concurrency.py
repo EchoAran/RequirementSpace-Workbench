@@ -472,9 +472,11 @@ async def test_scope_generation_draft_workspace_scoping(async_db_session, seeded
             commit_stage=async_db_session.commit,
         )
 
-    # 校验 BranchWorkspaceModel.kano_status 更新为 "missing" (表示草稿就绪)
+    # 新合同：草稿生成只更新运行状态，不得覆盖已有的正式 Kano 状态；
+    # 本 fixture 的正式状态是 pending，运行状态为 draft_ready。
     ws = await async_db_session.get(BranchWorkspaceModel, b_feat.workspace_id)
-    assert ws.kano_status == "missing"
+    assert ws.kano_status == "pending"
+    assert ws.kano_generation_status == "draft_ready"
 
     # 校验全局 ProjectModel.kano_status 保持原样未被改变
 
@@ -665,6 +667,9 @@ def test_project_exports_branch_filenames_integration():
                 )
                 db.add(project)
                 db.flush()
+                from backend.database.model import ProjectMemberModel as _OwnerMember
+                db.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+                db.flush()
                 initialize_project_version_control(db, project)
                 # Create branch
                 create_branch_with_initialization(db, project.id, BranchCreateRequest(name="feature/test-export"), user_id=user.id)
@@ -816,6 +821,9 @@ def test_issue_repair_regenerate_drift_mismatch_integration():
                     unlocked_stages="what,flow,scope",
                 )
                 db.add(project)
+                db.flush()
+                from backend.database.model import ProjectMemberModel as _OwnerMember
+                db.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
                 db.flush()
                 initialize_project_version_control(db, project)
                 # Create branch

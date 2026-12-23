@@ -29,12 +29,6 @@ class ProjectCreationDraftResponse(CamelModel):
     actors: list[GeneratedActorPreview]
     features: list[GeneratedFeaturePreview]
 
-class ProjectCreationConfirmResponse(CamelModel):
-    project_id: str
-    project_name: str
-    project_description: str
-    message: str = "project_created"
-
 class ProjectCreationDraftDiscardResponse(CamelModel):
     draft_id: str
     message: str = "draft_discarded"

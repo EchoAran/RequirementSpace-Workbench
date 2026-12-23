@@ -73,6 +73,12 @@ async def test_project_list_membership_filtering(test_db):
         pb = ProjectModel(name="Project B", description="", owner_user_id=user_b_id, user_requirements="")
         session.add(pb)
         await session.flush()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=pa.id, user_id=pa.owner_user_id, role="owner", status="active"))
+        await session.flush()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=pb.id, user_id=pb.owner_user_id, role="owner", status="active"))
+        await session.flush()
         await session.run_sync(lambda s: create_initial_workspace(s, pa))
         await session.run_sync(lambda s: create_initial_workspace(s, pb))
         await session.commit()

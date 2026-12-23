@@ -69,6 +69,10 @@ async def test_project_members_crud_api(test_db):
         p = ProjectModel(name="Crud Project", description="", owner_user_id=owner_id, user_requirements="")
         session.add(p)
         await session.commit()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=p.id, user_id=p.owner_user_id, role="owner", status="active"))
+        await session.flush()
+        await session.commit()
         project_id = p.public_id
         project_db_id = p.id
 

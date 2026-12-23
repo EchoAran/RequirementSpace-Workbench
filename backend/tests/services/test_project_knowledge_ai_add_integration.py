@@ -85,6 +85,9 @@ async def test_ai_add_knowledge_retrieval_and_prompts(test_db, service):
     p1 = ProjectModel(name="Project 1", description="Proj 1 desc", user_requirements="Proj 1 reqs", owner_user_id=1)
     test_db.add(p1)
     await test_db.flush()
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    test_db.add(_OwnerMember(project_id=p1.id, user_id=p1.owner_user_id, role="owner", status="active"))
+    await test_db.flush()
 
     ws1 = KnowledgeWorkspaceModel(status="attached", project_id=p1.id, owner_user_id=1)
     test_db.add(ws1)
@@ -145,6 +148,8 @@ async def test_ai_add_knowledge_retrieval_and_prompts(test_db, service):
     # 2. Setup Project 2 & WS 2 (Cross-project boundary test, should NOT be retrieved for Project 1)
     p2 = ProjectModel(name="Project 2", description="Proj 2 desc", user_requirements="Proj 2 reqs", owner_user_id=1)
     test_db.add(p2)
+    await test_db.flush()
+    test_db.add(_OwnerMember(project_id=p2.id, user_id=p2.owner_user_id, role="owner", status="active"))
     await test_db.flush()
 
     ws2 = KnowledgeWorkspaceModel(status="attached", project_id=p2.id, owner_user_id=1)
@@ -233,7 +238,7 @@ async def test_ai_add_knowledge_retrieval_and_prompts(test_db, service):
     # AI-add context is scoped to the project's selected branch workspace.
     from backend.database.model import BranchWorkspaceModel, RequirementBranchModel
 
-    branch = RequirementBranchModel(project_id=p1.id, name="main")
+    branch = RequirementBranchModel(project_id=p1.id, responsible_user_id=1, name="main")
     test_db.add(branch)
     await test_db.flush()
     test_db.add(BranchWorkspaceModel(project_id=p1.id, branch_id=branch.id))

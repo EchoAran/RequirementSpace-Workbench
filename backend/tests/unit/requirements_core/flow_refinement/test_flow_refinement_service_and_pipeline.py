@@ -1217,7 +1217,10 @@ async def test_apply_refinement_savepoint_atomic_rollback_real_sqlite_session():
         proj = ProjectModel(owner_user_id=1, id=1, name="Test Proj")
         session.add(proj)
         await session.flush()
-        branch = RequirementBranchModel(project_id=1, name="feature/refine", created_by_user_id=1)
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=proj.id, user_id=proj.owner_user_id, role="owner", status="active"))
+        await session.flush()
+        branch = RequirementBranchModel(project_id=1, name="feature/refine", created_by_user_id=1, responsible_user_id=1)
         session.add(branch)
         await session.flush()
         session.add(BranchWorkspaceModel(id=2, project_id=1, branch_id=branch.id))

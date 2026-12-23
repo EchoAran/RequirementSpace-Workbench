@@ -4,6 +4,7 @@ from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.dependencies.auth import get_optional_user
+from backend.api.dependencies.delegation import enforce_delegated_access
 from backend.api.dependencies.operations import prepare_operation
 from backend.api.dependencies.version_control import reject_commit_write
 from backend.core.actor_context import ActorContext, _current_actor_context
@@ -30,6 +31,9 @@ async def get_actor_context(
         actor = ActorContext.user(user_id=user.id, request_id=request_id)
     else:
         actor = ActorContext.system(request_id=request_id)
+
+    if request is not None:
+        await enforce_delegated_access(request)
 
     if request is not None and request.method not in {"GET", "HEAD", "OPTIONS"}:
         # 历史提交只读先于动作解析：指定 commit_id 的写入必须得到明确拒绝，

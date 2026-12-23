@@ -12,9 +12,28 @@ from backend.database.model import BranchWorkspaceModel, ProjectMemberModel, Pro
 
 
 @dataclass(frozen=True)
+class DelegationScope:
+    """一次 OAuth 连接解析出的委托边界；与业务角色/成员关系取交集。"""
+
+    connection_public_id: str
+    client_id: str
+    resource: str
+    scopes: frozenset[str]
+    project_access_mode: str
+    project_ids: frozenset[str]
+
+    def allows_project(self, project_public_id: str) -> bool:
+        return (
+            self.project_access_mode == "all"
+            or project_public_id in self.project_ids
+        )
+
+
+@dataclass(frozen=True)
 class Principal:
     user_id: int
     request_id: str | None = None
+    delegation: DelegationScope | None = None
 
 
 @dataclass(frozen=True)

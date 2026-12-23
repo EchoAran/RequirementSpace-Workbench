@@ -1,6 +1,8 @@
 from backend.application.errors import ApplicationError
 from backend.database.model import ConfirmationStatus
 
+from ..confirmation_binding import complete_task_decision, resolve_task_node
+from ..confirmation_fingerprint import build_fingerprint
 from .common import (
     _add_decision_notification,
     _record_task_decision,
@@ -18,6 +20,9 @@ async def _supersede_changed_single_task(
     task.status = "superseded"
     task.completed_at = now()
     task.decision_note = note or "内容已变更，自动失效"
+    task.decision_source = (
+        getattr(task, "decision_source", None) or "superseded"
+    )
     await audit_service.record(
         session=session,
         project_id=project_id,
@@ -78,14 +83,10 @@ async def decide_single_task(
     audit_service,
     snapshot_service,
     now,
+    user_id: int,
 ):
-    try:
-        snapshot = await snapshot_service.get_snapshot_and_hash(
-            session,
-            task.target_type,
-            int(task.target_id),
-        )
-    except ValueError:
+    node = await resolve_task_node(session, task)
+    if node is None:
         await _supersede_changed_single_task(
             session,
             task,
@@ -94,8 +95,10 @@ async def decide_single_task(
             audit_service,
             now,
         )
-    node = snapshot["node"]
-    if snapshot["hash"] != task.content_hash:
+    _projection, current_hash = await build_fingerprint(
+        session, task.target_type, node
+    )
+    if task.content_hash and current_hash != task.content_hash:
         await _supersede_changed_single_task(
             session,
             task,
@@ -105,17 +108,11 @@ async def decide_single_task(
             now,
         )
 
-    task.completed_at = now()
-    task.decision_note = note
     acted_as_admin = not is_assignee and is_admin_or_owner
     if decision == "approve":
-        task.status = "done"
-        action_type = "task_approved"
         new_status = ConfirmationStatus.CONFIRMED.value
         reason = "确认任务通过"
     elif decision == "reject":
-        task.status = "rejected"
-        action_type = "task_rejected"
         new_status = ConfirmationStatus.NEEDS_CONFIRMATION.value
         reason = "确认任务驳回"
     else:
@@ -126,14 +123,25 @@ async def decide_single_task(
         )
 
     old_status = node.confirmation_status
-    if decision == "approve" or old_status != new_status:
-        node.confirmation_status = new_status
+    node.confirmation_status = new_status
+    await complete_task_decision(
+        session,
+        task=task,
+        project_id=project_id,
+        workspace_id=getattr(task, "workspace_id", None),
+        kind=task.target_type,
+        node=node,
+        user_id=user_id,
+        decision=decision,
+        note=note,
+        acted_as_admin=acted_as_admin,
+    )
     await _record_task_decision(
         audit_service,
         session,
         project_id,
         task,
-        action_type,
+        "task_approved" if decision == "approve" else "task_rejected",
         acted_as_admin,
         note,
     )

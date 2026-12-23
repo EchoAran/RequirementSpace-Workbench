@@ -54,6 +54,9 @@ async def test_load_issue_project_context_preserves_full_graph_shape(db_session)
     )
     db_session.add(project)
     await db_session.flush()
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    db_session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+    await db_session.flush()
     _, workspace = await db_session.run_sync(lambda s: create_initial_workspace(s, project))
     workspace_id = workspace.id
 

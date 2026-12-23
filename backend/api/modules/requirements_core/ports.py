@@ -1,6 +1,20 @@
 from backend.core.notifier import get_notifier, set_notifier
 
-__all__ = ["get_notifier", "set_notifier"]
+# 需求内容操作执行器的冷导入端口：非 HTTP 调用方（如共享候选入口）经由这里取得执行链，
+# 不反向依赖 requirements_core 的聚合 public 门面及其路由导出。
+from backend.api.modules.requirements_core.application.operations import (
+    apply_requirement_operations,
+    normalize_requirement_operations,
+    preview_requirement_operations,
+)
+
+__all__ = [
+    "apply_requirement_operations",
+    "get_notifier",
+    "normalize_requirement_operations",
+    "preview_requirement_operations",
+    "set_notifier",
+]
 
 
 _feature_generation_service = None

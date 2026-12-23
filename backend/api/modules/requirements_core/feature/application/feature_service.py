@@ -70,6 +70,7 @@ class FeatureService:
         confirmation_status: str = ConfirmationStatus.NEEDS_CONFIRMATION.value,
         *,
         workspace_id: int,
+        position: int | None = None,
     ) -> FeatureResponse:
         await ensure_parent_feature_exists(
             session,
@@ -98,6 +99,7 @@ class FeatureService:
             req.parent_id,
             feature.id,
             workspace_id,
+            position=position,
         )
 
         # 审计日志: 新增功能

@@ -124,6 +124,108 @@ function confirmRegeneration(draftType: string, choice?: any): boolean {
   return !target || window.confirm(i18n.t('choiceGroupPreview.confirmAdopt', { target }));
 }
 
+function OperationsChoicePreview({ choiceId }: { choiceId: string }) {
+  const { t } = useTranslation();
+  const previewChoice = useWorkspaceStore(s => s.previewChoice);
+  const [preview, setPreview] = useState<any>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    setPreview(null);
+    setFailed(false);
+    void previewChoice(choiceId)
+      .then(result => {
+        if (!cancelled) setPreview(result);
+      })
+      .catch(() => {
+        if (!cancelled) setFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [choiceId, previewChoice]);
+
+  const changeLabel = (change: string) =>
+    ({
+      create: t('choiceGroupPreview.operations.creating'),
+      update: t('choiceGroupPreview.operations.updating'),
+      delete: t('choiceGroupPreview.operations.deleting'),
+      link: t('choiceGroupPreview.operations.linking'),
+      unlink: t('choiceGroupPreview.operations.unlinking'),
+      replace: t('choiceGroupPreview.operations.replacing'),
+      reorder: t('choiceGroupPreview.operations.reordering'),
+    })[change] ?? change;
+
+  if (failed) {
+    return (
+      <div className="rounded-2xl border border-rose-100 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-600">
+        {t('choiceGroupPreview.operations.loadFailed')}
+      </div>
+    );
+  }
+
+  if (!preview) {
+    return (
+      <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-400">
+        <RefreshCw className="w-3.5 h-3.5 animate-spin inline" />
+      </div>
+    );
+  }
+
+  const changes = (preview.changes || []) as any[];
+
+  return (
+    <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-slate-50/80 border-b border-slate-100">
+        <span className="text-[11px] font-extrabold tracking-wider text-slate-500 uppercase">
+          {t('choiceGroupPreview.operations.title')}
+        </span>
+        <div className="flex flex-wrap gap-1.5 text-[10px] font-bold">
+          <span className="px-2 py-0.5 rounded-full bg-sky-50 text-sky-700 border border-sky-100">
+            {t('choiceGroupPreview.operations.readScope')}: {(preview.readScope || []).join(', ') || '-'}
+          </span>
+          <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-100">
+            {t('choiceGroupPreview.operations.writeScope')}: {(preview.writeScope || []).join(', ') || '-'}
+          </span>
+        </div>
+      </div>
+      {changes.length === 0 ? (
+        <div className="px-4 py-3 text-xs text-slate-400">{t('choiceGroupPreview.operations.noChange')}</div>
+      ) : (
+        <ul className="divide-y divide-slate-100">
+          {changes.map((item, index) => (
+            <li key={`${item.kind}-${item.logicalUuid || index}`} className="px-4 py-2.5 text-xs">
+              <div className="flex items-center gap-2 font-bold text-slate-700">
+                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-[10px] text-slate-600">{changeLabel(item.change)}</span>
+                <span>{item.kind}</span>
+              </div>
+              {item.fields && Object.keys(item.fields).length > 0 && (
+                <dl className="mt-1.5 space-y-1 text-[11px] text-slate-500">
+                  {Object.entries(item.fields as Record<string, any>).map(([field, diff]) => (
+                    <div key={field} className="flex flex-wrap items-center gap-1.5">
+                      <dt className="font-semibold text-slate-600">{field}</dt>
+                      {diff && typeof diff === 'object' && 'before' in diff ? (
+                        <>
+                          <dd className="line-through text-rose-500">{String(diff.before ?? '')}</dd>
+                          <dd className="text-slate-400">→</dd>
+                          <dd className="text-emerald-600 font-semibold">{String(diff.after ?? '')}</dd>
+                        </>
+                      ) : (
+                        <dd className="text-emerald-600 font-semibold">{String(diff ?? '')}</dd>
+                      )}
+                    </div>
+                  ))}
+                </dl>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 function CandidateComparisonView({
   choices,
   draftType,
@@ -1229,7 +1331,9 @@ export function ChoiceGroupPreviewModal({
 
         {/* Preview Viewport */}
         <div className="flex-1 overflow-y-auto p-6 min-h-0 bg-white">
-          {compareActive ? (
+          {activeChoice?.applyMode === 'operations' && activeChoice ? (
+            <OperationsChoicePreview choiceId={String(activeChoice.id)} />
+          ) : compareActive ? (
             <CandidateComparisonView
               choices={successfulChoices}
               draftType={draftType}

@@ -22,6 +22,7 @@ from backend.database.model import (
     flow_step_input_business_object_table,
     flow_step_output_business_object_table,
 )
+from backend.core.stage_gates.scope_statuses import SCOPE_DECISION_STATUSES
 
 
 @dataclass(frozen=True)
@@ -358,5 +359,5 @@ async def load_scoped_feature_ids(
     return {
         scope.feature_id
         for scope in scopes
-        if scope.status
+        if str(scope.status or "").strip().lower() in SCOPE_DECISION_STATUSES
     }

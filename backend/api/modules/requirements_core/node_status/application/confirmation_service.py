@@ -95,7 +95,17 @@ class NodeStatusConfirmationService:
                 detail=f"{command.node_kind}(id={command.node_id}) not found",
             )
 
+        decision_task = None
         if not result.get("skipped"):
+            decision_task = await self._record_confirmation_decision(
+                session,
+                project_id=project_id,
+                workspace_id=workspace_id,
+                node_kind=command.node_kind,
+                node=result["node"],
+                new_status=command.confirmation_status,
+                actor=actor,
+            )
             await self._write_audit_log(
                 project_id,
                 command.node_kind,
@@ -107,7 +117,14 @@ class NodeStatusConfirmationService:
             )
 
         await session.flush()
-        return {"success": True, "confirmation_status": command.confirmation_status}
+        return {
+            "success": True,
+            "confirmation_status": command.confirmation_status,
+            "decision_task_id": decision_task.id if decision_task else None,
+            "decision_task_ref": (
+                decision_task.stable_public_ref if decision_task else None
+            ),
+        }
 
     async def batch_update_node_status(
         self,
@@ -117,57 +134,46 @@ class NodeStatusConfirmationService:
         session,
         workspace_id: int,
     ) -> dict:
-        results = []
-        errors = []
-
+        # 先全量解析并校验所有目标；任一非法目标都不得留下部分状态或决定记录。
+        validated = []
         for node_command in command.nodes:
             model_class = NODE_KIND_MODEL_MAP.get(node_command.node_kind)
             if not model_class:
-                errors.append(
-                    {
+                raise ApplicationError(
+                    "batch_node_status_invalid",
+                    400,
+                    detail={
+                        "code": "batch_node_status_invalid",
                         "node_kind": node_command.node_kind,
                         "node_id": node_command.node_id,
                         "reason": "unknown_node_kind",
-                    }
+                    },
                 )
-                continue
-
-            result = await self._apply_status_update(
+            node = await self._load_status_node(
                 model_class,
                 project_id,
                 node_command.node_id,
-                command.confirmation_status,
                 session,
                 workspace_id=workspace_id,
             )
-            if result is None:
-                errors.append(
-                    {
+            if node is None:
+                raise ApplicationError(
+                    "batch_node_status_invalid",
+                    400,
+                    detail={
+                        "code": "batch_node_status_invalid",
                         "node_kind": node_command.node_kind,
                         "node_id": node_command.node_id,
                         "reason": "not_found",
-                    }
+                    },
                 )
-                continue
+            validated.append((node_command, node))
 
-            if not result.get("skipped"):
-                await self._write_audit_log(
-                    project_id,
-                    node_command.node_kind,
-                    node_command.node_id,
-                    result["old_status"],
-                    result["new_status"],
-                    actor,
-                    session,
-                )
-                results.append(
-                    {
-                        "node_kind": node_command.node_kind,
-                        "node_id": node_command.node_id,
-                        "status": "updated",
-                    }
-                )
-            else:
+        results = []
+        for node_command, node in validated:
+            old_status = node.confirmation_status
+            new_status = command.confirmation_status
+            if old_status == new_status:
                 results.append(
                     {
                         "node_kind": node_command.node_kind,
@@ -175,15 +181,77 @@ class NodeStatusConfirmationService:
                         "status": "skipped",
                     }
                 )
+                continue
+            node.confirmation_status = new_status
+            await self._record_confirmation_decision(
+                session,
+                project_id=project_id,
+                workspace_id=workspace_id,
+                node_kind=node_command.node_kind,
+                node=node,
+                new_status=new_status,
+                actor=actor,
+            )
+            await self._write_audit_log(
+                project_id,
+                node_command.node_kind,
+                node_command.node_id,
+                old_status,
+                new_status,
+                actor,
+                session,
+            )
+            results.append(
+                {
+                    "node_kind": node_command.node_kind,
+                    "node_id": node_command.node_id,
+                    "status": "updated",
+                }
+            )
 
         await session.flush()
-        # updated_count 保持既有契约：成功处理的节点数（含 skipped）减去错误数。
         return {
             "success": True,
-            "updated_count": len(results) - len(errors),
+            "updated_count": len(results),
             "results": results,
-            "errors": errors,
+            "errors": [],
         }
+
+    @staticmethod
+    async def _record_confirmation_decision(
+        session,
+        *,
+        project_id: int,
+        workspace_id: int,
+        node_kind: str,
+        node,
+        new_status: str,
+        actor: ActorContext,
+    ):
+        from backend.application.confirmation_gateway import (
+            mark_needs_confirmation_and_invalidate,
+            record_direct_confirmation,
+        )
+
+        if new_status == "confirmed":
+            return await record_direct_confirmation(
+                session,
+                project_id=project_id,
+                workspace_id=workspace_id,
+                kind=node_kind,
+                node=node,
+                actor_id=actor.user_id,
+            )
+        await mark_needs_confirmation_and_invalidate(
+            session,
+            project_id=project_id,
+            workspace_id=workspace_id,
+            kind=node_kind,
+            node=node,
+            actor_id=actor.user_id,
+            reason="status_changed",
+        )
+        return None
 
     @staticmethod
     def _resolve_model(node_kind: str):
@@ -195,6 +263,65 @@ class NodeStatusConfirmationService:
                 detail=f"Unknown node_kind: {node_kind}",
             )
         return model_class
+
+    @staticmethod
+    async def _load_status_node(
+        model_class,
+        project_id: int,
+        node_id: int,
+        session,
+        workspace_id: int,
+    ):
+        if model_class is ScopeModel:
+            stmt = (
+                select(ScopeModel)
+                .join(FeatureModel, ScopeModel.feature_id == FeatureModel.id)
+                .where(
+                    FeatureModel.project_id == project_id,
+                    ScopeModel.id == node_id,
+                    FeatureModel.workspace_id == workspace_id,
+                )
+            )
+        elif model_class is ScenarioAcceptanceCriterionModel:
+            stmt = (
+                select(ScenarioAcceptanceCriterionModel)
+                .join(ScenarioModel, ScenarioAcceptanceCriterionModel.scenario_id == ScenarioModel.id)
+                .where(
+                    ScenarioModel.project_id == project_id,
+                    ScenarioAcceptanceCriterionModel.id == node_id,
+                    ScenarioModel.workspace_id == workspace_id,
+                )
+            )
+        elif model_class is BusinessObjectAttributeModel:
+            stmt = (
+                select(BusinessObjectAttributeModel)
+                .join(
+                    BusinessObjectModel,
+                    BusinessObjectAttributeModel.business_object_id == BusinessObjectModel.id,
+                )
+                .where(
+                    BusinessObjectModel.project_id == project_id,
+                    BusinessObjectAttributeModel.id == node_id,
+                    BusinessObjectModel.workspace_id == workspace_id,
+                )
+            )
+        elif model_class is FlowStepModel:
+            stmt = (
+                select(FlowStepModel)
+                .join(FlowModel, FlowStepModel.flow_id == FlowModel.id)
+                .where(
+                    FlowModel.project_id == project_id,
+                    FlowStepModel.id == node_id,
+                    FlowModel.workspace_id == workspace_id,
+                )
+            )
+        else:
+            stmt = select(model_class).where(
+                model_class.project_id == project_id,
+                model_class.id == node_id,
+                model_class.workspace_id == workspace_id,
+            )
+        return (await session.execute(stmt)).scalar_one_or_none()
 
     @staticmethod
     async def _apply_status_update(
@@ -269,6 +396,7 @@ class NodeStatusConfirmationService:
             "skipped": False,
             "node_kind": model_class.__tablename__,
             "node_id": node_id,
+            "node": obj,
             "old_status": old_status,
             "new_status": new_status,
         }
@@ -312,27 +440,3 @@ class NodeStatusConfirmationService:
             },
         )
 
-        if new_status == "confirmed":
-            from backend.database.model import CollaborationTaskModel
-
-            query = select(CollaborationTaskModel).where(
-                CollaborationTaskModel.project_id == project_id,
-                CollaborationTaskModel.target_type == node_kind,
-                CollaborationTaskModel.target_id == str(node_id),
-                CollaborationTaskModel.status == "open",
-            )
-            res = await session.execute(query)
-            open_tasks = res.scalars().all()
-            for task in open_tasks:
-                task.status = "superseded"
-                task.completed_at = datetime.now(UTC).replace(tzinfo=None)
-                await audit_service.record(
-                    session=session,
-                    project_id=project_id,
-                    action_type="task_superseded",
-                    summary="任务已冲销: 节点状态直接更新为 confirmed (直接确认)",
-                    target_type="task",
-                    target_id=task.id,
-                    task_id=task.id,
-                    payload={"reason": "direct_confirmation"},
-                )

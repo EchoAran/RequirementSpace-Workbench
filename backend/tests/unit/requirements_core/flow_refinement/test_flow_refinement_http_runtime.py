@@ -38,9 +38,12 @@ async def runtime_space():
     try:
         async with async_sessionmaker(engine, expire_on_commit=False)() as session:
             project = ProjectModel(name="Checkout", owner_user_id=1)
-            branch = RequirementBranchModel(project=project, name="codex/runtime", created_by_user_id=1)
+            branch = RequirementBranchModel(project=project, name="codex/runtime", created_by_user_id=1, responsible_user_id=1)
             workspace = BranchWorkspaceModel(project=project, branch=branch)
             session.add_all([project, branch, workspace])
+            await session.flush()
+            from backend.database.model import ProjectMemberModel as _OwnerMember
+            session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
             await session.flush()
             scope = {"project_id": project.id, "workspace_id": workspace.id}
             actor = ActorModel(**scope, name="Customer")

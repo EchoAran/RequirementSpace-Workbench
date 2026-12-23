@@ -45,6 +45,9 @@ async def _add_project(session: AsyncSession, name: str):
     )
     session.add(project)
     await session.flush()
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+    await session.flush()
     _, workspace = await session.run_sync(lambda db: create_initial_workspace(db, project))
     return project, workspace
 
@@ -69,7 +72,7 @@ async def test_apply_patch_preserves_reference_aliases_order_and_updates(db_sess
     scope = ScopeModel(
         feature_id=scoped_feature.id,
         workspace_id=workspace.id,
-        status="POSTPONED",
+        status="postponed",
         reason="原原因",
     )
     db_session.add(scope)
@@ -169,7 +172,7 @@ async def test_apply_patch_preserves_reference_aliases_order_and_updates(db_sess
                 "kind": "scope",
                 "id": scope.id,
                 "reason": "改为本期",
-                "scopeStatus": "CURRENT",
+                "scopeStatus": "current",
             },
         ],
         "addLinks": [
@@ -270,7 +273,7 @@ async def test_apply_patch_preserves_reference_aliases_order_and_updates(db_sess
         )
     ).scalar_one()
     assert flow.name == "创建订单流程（更新）"
-    assert (scope.status, scope.reason) == ("CURRENT", "改为本期")
+    assert (scope.status, scope.reason) == ("current", "改为本期")
 
     feature_actor_count = await db_session.scalar(
         select(func.count()).select_from(feature_actor_table)

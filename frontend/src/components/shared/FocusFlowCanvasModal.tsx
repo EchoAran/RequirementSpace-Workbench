@@ -23,10 +23,11 @@ import {
   Minimize2,
   AlertTriangle,
 } from 'lucide-react';
-import { FlowNode, FlowStepNode, FlowTransition, NodeStatus, ActorNode, BusinessObjectNode, Finding, DomainRule } from '@/core/schema';
+import { FlowNode, FlowStepNode, FlowTransition, ActorNode, BusinessObjectNode, Finding, DomainRule } from '@/core/schema';
 import { useWorkspaceStore } from '@/store/useWorkspaceStore';
 import { selectTransitionLabel, selectFindingsForStep, selectFindingsForTransition } from '@/core/selectors';
 import { cn } from '@/lib/utils';
+import { StatusBadge } from './StatusBadge';
 import { useLocalStorageState } from '@/lib/useLocalStorageState';
 import { PathProjectionSelector } from '@/components/how/flow_canvas/PathProjectionSelector';
 import { FlowRuleAssociations } from '@/components/shared/FlowRuleAssociations';
@@ -244,7 +245,6 @@ export function FocusFlowCanvasModal({
   const [transitionPosition, setTransitionPosition] = useState<number | ''>('');
   const [transitionIsDefault, setTransitionIsDefault] = useState(false);
   const [transitionTags, setTransitionTags] = useState<string[]>([]);
-  const [transitionStatus, setTransitionStatus] = useState<NodeStatus>('confirmed');
   const [transitionRuleIds, setTransitionRuleIds] = useState<number[]>([]);
   const [isSavingTransition, setIsSavingTransition] = useState(false);
 
@@ -260,7 +260,6 @@ export function FocusFlowCanvasModal({
       setTransitionPosition(selectedTransition.position ?? '');
       setTransitionIsDefault(Boolean(selectedTransition.isDefault));
       setTransitionTags(selectedTransition.semanticTags || (selectedTransition as any).tags || []);
-      setTransitionStatus((selectedTransition.confirmationStatus as NodeStatus) || 'confirmed');
       setTransitionRuleIds(selectedTransition.ruleIds || []);
     }
   }, [selectedTransition]);
@@ -276,7 +275,6 @@ export function FocusFlowCanvasModal({
         conditionText: transitionCondition.trim(),
         isDefault: transitionIsDefault,
         semanticTags: transitionTags,
-        confirmationStatus: transitionStatus,
         ruleIds: transitionRuleIds,
       };
       if (transitionPosition !== '') {
@@ -1856,17 +1854,12 @@ export function FocusFlowCanvasModal({
 
                       <div>
                         <label className="text-[11px] font-bold text-slate-700">{t('how.canvas.statusField', '确认状态')}</label>
-                        <select
-                          value={transitionStatus}
-                          data-testid="transition-status-select"
-                          disabled={effectiveReadOnly}
-                          onChange={(e) => setTransitionStatus(e.target.value as NodeStatus)}
-                          className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-800 shadow-2xs focus:border-indigo-500 focus:outline-none disabled:bg-slate-50 disabled:text-slate-500"
-                        >
-                          <option value="confirmed">{t('how.canvas.statusConfirmed', '已确认 (Confirmed)')}</option>
-                          <option value="needs_confirmation">{t('how.canvas.statusNeedsConfirmation', '待确认 (Needs Confirmation)')}</option>
-                          <option value="ai_assumption">{t('how.canvas.statusAiAssumption', 'AI推测 (AI Assumption)')}</option>
-                        </select>
+                        <div className="mt-1 flex items-center gap-2">
+                          <StatusBadge status={selectedTransition.confirmationStatus || 'needs_confirmation'} />
+                          <span className="text-[10px] text-slate-400">
+                            {t('how.canvas.statusActionHint', '该对象暂无独立的确认动作')}
+                          </span>
+                        </div>
                       </div>
 
                       {/* Linked Rules */}

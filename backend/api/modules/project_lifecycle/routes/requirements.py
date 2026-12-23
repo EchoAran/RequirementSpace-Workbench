@@ -86,13 +86,24 @@ async def update_user_requirements(
         )
 
     try:
-        return await _service.update_user_requirements(
-            project_id=owned_project.id,
-            user_requirements=request.user_requirements,
-            actor=actor,
-            session=session,
-            workspace_id=ws_obj.id,
+        from backend.api.modules.requirements_core.public import (
+            apply_requirement_operations,
         )
+
+        outcome = await apply_requirement_operations(
+            session,
+            project_id=owned_project.id,
+            workspace_id=ws_obj.id,
+            operations=[
+                {
+                    "op": "update",
+                    "kind": "project_intent",
+                    "fields": {"content": request.user_requirements},
+                }
+            ],
+            actor=actor,
+        )
+        return outcome.primary
     except ValueError as error:
         if str(error) == "project_not_found":
             raise HTTPException(

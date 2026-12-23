@@ -1,12 +1,14 @@
 from dataclasses import dataclass, field
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
+from backend.core.stage_gates.scope_statuses import SCOPE_DECISION_STATUSES
 from backend.database.model import (
     ActorModel,
     BranchWorkspaceModel,
     BusinessObjectModel,
+    DomainRuleModel,
     FeatureModel,
     FeatureRelationModel,
     FlowModel,
@@ -26,6 +28,7 @@ from backend.database.model import (
 @dataclass
 class WhatProgressData:
     actor_ids: list[int]
+    feature_ids: list[int]
     leaf_features: list
     feature_actor_map: dict[int, list[int]]
     feature_scenario_map: dict[int, list[int]]
@@ -45,6 +48,7 @@ class HowProgressData:
     step_output_object_map: dict[int, list[int]]
     business_object_ids: set[int]
     business_objects: list
+    has_domain_rules: bool
 
 
 @dataclass
@@ -56,6 +60,7 @@ class StageProgressData:
     scoped_feature_ids: set[int]
     latest_jobs: dict[str, PerceptionJobModel] = field(default_factory=dict)
     kano_status: str = "missing"
+    kano_generation_status: str | None = None
 
 
 def _append_value(mapping: dict[int, list[int]], key: int, value: int) -> None:
@@ -184,6 +189,7 @@ async def _load_what_data(
     return (
         WhatProgressData(
             actor_ids=actor_ids,
+            feature_ids=feature_ids,
             leaf_features=leaf_features,
             feature_actor_map=feature_actor_map,
             feature_scenario_map=feature_scenario_map,
@@ -276,6 +282,16 @@ async def _load_how_data(
     )
     object_result = await session.execute(bo_stmt)
     business_objects = object_result.scalars().all()
+    has_domain_rules = (
+        await session.execute(
+            select(DomainRuleModel.id)
+            .where(
+                DomainRuleModel.project_id == project_id,
+                DomainRuleModel.workspace_id == workspace_id,
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none() is not None
     return HowProgressData(
         flow_ids=flow_ids,
         flows_with_steps={step.flow_id for step in steps},
@@ -286,6 +302,7 @@ async def _load_how_data(
         step_output_object_map=output_map,
         business_object_ids={item.id for item in business_objects},
         business_objects=business_objects,
+        has_domain_rules=has_domain_rules,
     )
 
 
@@ -299,8 +316,9 @@ async def _load_scoped_feature_ids(
         .join(FeatureModel, FeatureModel.id == ScopeModel.feature_id)
         .where(
             FeatureModel.project_id == project_id,
-            ScopeModel.status != None,
             FeatureModel.workspace_id == workspace_id,
+            ScopeModel.workspace_id == workspace_id,
+            func.lower(ScopeModel.status).in_(tuple(SCOPE_DECISION_STATUSES)),
         )
     )
     rows = (await session.execute(stmt)).scalars().all()
@@ -349,6 +367,13 @@ async def load_stage_progress_data(
     )).scalar_one()
     raw_unlocked = ws_row.unlocked_stages or ""
     kano_status = ws_row.kano_status or "missing"
+    kano_generation_status = ws_row.kano_generation_status
+    # Compatibility for pre-migration rows that still carry transient values
+    # in the formal column: show the execution state, but never treat it as a
+    # formal Kano result.
+    if kano_generation_status is None and kano_status in ("generating", "failed"):
+        kano_generation_status = kano_status
+        kano_status = "missing"
 
     unlocked_stages = (
         {
@@ -367,4 +392,5 @@ async def load_stage_progress_data(
         scoped_feature_ids=scoped_feature_ids,
         latest_jobs=latest_jobs,
         kano_status=kano_status,
+        kano_generation_status=kano_generation_status,
     )

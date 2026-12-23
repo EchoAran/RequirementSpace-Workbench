@@ -2,6 +2,8 @@ import asyncio
 import os
 from uuid import uuid4
 
+from sqlalchemy import select
+
 from backend.api.modules.requirements_core.scenario.application.acceptance_criteria_generation_service import (
     AcceptanceCriteriaGenerationService,
 )
@@ -235,6 +237,22 @@ class ScenarioGenerationService:
             session=session,
             workspace_id=workspace_id,
         )
+        if generate_acceptance_criteria:
+            # 纯应用不需要模型；这里是为已落库场景显式追加生成验收标准。
+            from .acceptance_criteria_generation_service import (
+                AcceptanceCriteriaGenerationService,
+            )
+
+            generated = await AcceptanceCriteriaGenerationService().create_and_persist_for_scenarios(
+                project_id=draft["project_id"],
+                scenario_ids=result["scenario_ids"],
+                session=session,
+                workspace_id=workspace_id,
+                append=True,
+            )
+            result["acceptance_criterion_count"] += generated.get(
+                "acceptance_criterion_count", 0
+            )
         changed_targets = [
             ("scenario", uid)
             for uid in result.get("scenario_logical_uuids", [])
@@ -329,7 +347,7 @@ class ScenarioGenerationService:
         }
 
         response_payload = {
-            "project_id": project_id,
+            "project_id": await self._project_public_id(session, project_id),
             "feature_id": feature_id,
             "actor_id": actor_id,
             "generation_mode": generation_mode,
@@ -495,57 +513,105 @@ class ScenarioGenerationService:
         session,
         workspace_id: int,
     ) -> dict:
-        from backend.database.model import ScenarioAcceptanceCriterionModel, ScenarioModel
+        from backend.api.modules.requirements_core.application.operations import (
+            apply_requirement_operations,
+        )
+        from backend.database.model import ActorModel, FeatureModel
 
         project_id = draft["project_id"]
-        scenarios = []
-        acceptance_criterion_count = 0
-
-        for item in draft["scenarios"]:
-            acceptance_criteria = item.get("acceptance_criteria") or []
-            if not acceptance_criteria:
+        scenarios = draft["scenarios"]
+        for item in scenarios:
+            if not (item.get("acceptance_criteria") or []):
                 raise ValueError("empty_acceptance_criteria")
 
-            scenario = ScenarioModel(
-                project_id=project_id,
-                workspace_id=workspace_id,
-                feature_id=item["feature_id"],
-                actor_id=item["actor_id"],
-                name=item["scenario_name"],
-                content=item["scenario_content"],
-                confirmation_status='ai_assumption',
+        feature_uuids = await ScenarioGenerationService._logical_uuids(
+            session, FeatureModel, {item["feature_id"] for item in scenarios}, workspace_id
+        )
+        actor_uuids = await ScenarioGenerationService._logical_uuids(
+            session, ActorModel, {item["actor_id"] for item in scenarios}, workspace_id
+        )
+
+        operations: list[dict] = []
+        for index, item in enumerate(scenarios):
+            client_ref = f"scenario:{index}"
+            operations.append(
+                {
+                    "op": "create",
+                    "kind": "scenario",
+                    "client_ref": client_ref,
+                    "fields": {
+                        "name": item["scenario_name"],
+                        "content": item["scenario_content"],
+                        "feature": {
+                            "kind": "feature",
+                            "logical_uuid": feature_uuids[item["feature_id"]],
+                        },
+                        "actor": {
+                            "kind": "actor",
+                            "logical_uuid": actor_uuids[item["actor_id"]],
+                        },
+                    },
+                }
             )
-
-            session.add(scenario)
-            scenarios.append(scenario)
-
-        await session.flush()
-
-        for scenario, item in zip(scenarios, draft["scenarios"], strict=True):
             for position, criterion in enumerate(item["acceptance_criteria"], start=1):
-                session.add(
-                    ScenarioAcceptanceCriterionModel(
-                        scenario_id=scenario.id,
-                        position=position,
-                        content=criterion,
-                        confirmation_status='ai_assumption',
-                    )
+                operations.append(
+                    {
+                        "op": "create",
+                        "kind": "acceptance_criterion",
+                        "fields": {
+                            "content": criterion,
+                            "position": position,
+                            "scenario": {"kind": "scenario", "client_ref": client_ref},
+                        },
+                    }
                 )
-                acceptance_criterion_count += 1
 
-        await session.flush()
+        outcome = await apply_requirement_operations(
+            session,
+            project_id=project_id,
+            workspace_id=workspace_id,
+            operations=operations,
+            confirmation_status="ai_assumption",
+        )
 
+        created = [
+            outcome.refs[f"scenario:{index}"] for index in range(len(scenarios))
+        ]
         return {
-            "project_id": project_id,
-            "scenario_count": len(draft["scenarios"]),
-            "acceptance_criterion_count": acceptance_criterion_count,
-            "scenario_ids": [
-                scenario.id
-                for scenario in scenarios
-            ],
-            "scenario_logical_uuids": [
-                scenario.logical_uuid
-                for scenario in scenarios
-            ],
+            # 对外结果使用项目 public_id：草稿载荷保存的是写库用的主键。
+            "project_id": await ScenarioGenerationService._project_public_id(
+                session, project_id
+            ),
+            "scenario_count": len(scenarios),
+            "acceptance_criterion_count": len(operations) - len(scenarios),
+            "scenario_ids": [entry["id"] for entry in created],
+            "scenario_logical_uuids": [entry["logical_uuid"] for entry in created],
             "message": "scenarios_created",
         }
+
+    @staticmethod
+    async def _project_public_id(session, project_id: int) -> str:
+        from backend.database.model import ProjectModel
+
+        public_id = await session.scalar(
+            select(ProjectModel.public_id).where(ProjectModel.id == project_id)
+        )
+        if public_id is None:
+            raise ValueError("project_not_found")
+        return str(public_id)
+
+    @staticmethod
+    async def _logical_uuids(session, model, row_ids: set[int], workspace_id: int) -> dict[int, str]:
+        if not row_ids:
+            return {}
+        rows = await session.execute(
+            select(model.id, model.logical_uuid).where(
+                model.id.in_(row_ids),
+                model.workspace_id == workspace_id,
+            )
+        )
+        mapping = {int(row_id): logical_uuid for row_id, logical_uuid in rows.all()}
+        missing = row_ids - set(mapping)
+        if missing:
+            raise ValueError("requirement_target_not_found")
+        return mapping

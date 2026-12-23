@@ -4,6 +4,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.application.errors import ApplicationError
 from backend.api.dependencies.auth import get_current_user
 from backend.api.dependencies.ownership import require_project_member
+from backend.api.modules.requirements_core.application.single_operations import (
+    execute_typed_single_operation,
+)
+from backend.api.modules.requirements_core.application.operations import (
+    apply_requirement_operations,
+    stable_ref,
+)
 from backend.api.modules.requirements_core.business_object.application.business_object_service import (
     BusinessObjectService,
 )
@@ -53,12 +60,15 @@ async def create_business_object(
         )
 
     try:
-        ws_id = ws_obj.id
-        return await bo_service.create_business_object(
+        return await execute_typed_single_operation(
+            session,
+            action="requirement.business_object.create",
             project_id=owned_project.id,
-            req=request,
-            session=session,
-            workspace_id=ws_id,
+            project_public_id=project_id,
+            workspace_id=ws_obj.id,
+            body=request.model_dump(mode="json") if request else {},
+            path={"project_id": project_id},
+            actor_user_id=user.id,
         )
     except ValueError as error:
         raise HTTPException(
@@ -101,13 +111,15 @@ async def update_business_object(
         )
 
     try:
-        ws_id = ws_obj.id
-        return await bo_service.update_business_object(
+        return await execute_typed_single_operation(
+            session,
+            action="requirement.business_object.update",
             project_id=owned_project.id,
-            bo_id=bo_id,
-            req=request,
-            session=session,
-            workspace_id=ws_id,
+            project_public_id=project_id,
+            workspace_id=ws_obj.id,
+            body=request.model_dump(mode="json") if request else {},
+            path={"project_id": project_id, "bo_id": bo_id},
+            actor_user_id=user.id,
         )
     except ValueError as error:
         err_msg = str(error)
@@ -153,12 +165,15 @@ async def delete_business_object(
         )
 
     try:
-        ws_id = ws_obj.id
-        return await bo_service.delete_business_object(
+        return await execute_typed_single_operation(
+            session,
+            action="requirement.business_object.delete",
             project_id=owned_project.id,
-            bo_id=bo_id,
-            session=session,
-            workspace_id=ws_id,
+            project_public_id=project_id,
+            workspace_id=ws_obj.id,
+            body={},
+            path={"project_id": project_id, "bo_id": bo_id},
+            actor_user_id=user.id,
         )
     except ValueError as error:
         raise HTTPException(
@@ -201,13 +216,15 @@ async def create_business_object_attribute(
         )
 
     try:
-        ws_id = ws_obj.id
-        return await bo_service.create_business_object_attribute(
+        return await execute_typed_single_operation(
+            session,
+            action="requirement.business_object_attribute.create",
             project_id=owned_project.id,
-            bo_id=bo_id,
-            req=request,
-            session=session,
-            workspace_id=ws_id,
+            project_public_id=project_id,
+            workspace_id=ws_obj.id,
+            body=request.model_dump(mode="json") if request else {},
+            path={"project_id": project_id, "bo_id": bo_id},
+            actor_user_id=user.id,
         )
     except ValueError as error:
         raise HTTPException(
@@ -251,14 +268,15 @@ async def update_business_object_attribute(
         )
 
     try:
-        ws_id = ws_obj.id
-        return await bo_service.update_business_object_attribute(
+        return await execute_typed_single_operation(
+            session,
+            action="requirement.business_object_attribute.update",
             project_id=owned_project.id,
-            bo_id=bo_id,
-            attr_id=attr_id,
-            req=request,
-            session=session,
-            workspace_id=ws_id,
+            project_public_id=project_id,
+            workspace_id=ws_obj.id,
+            body=request.model_dump(mode="json") if request else {},
+            path={"project_id": project_id, "bo_id": bo_id, "attr_id": attr_id},
+            actor_user_id=user.id,
         )
     except ValueError as error:
         status = 404 if "not_found" in str(error) else 400
@@ -302,13 +320,15 @@ async def delete_business_object_attribute(
         )
 
     try:
-        ws_id = ws_obj.id
-        return await bo_service.delete_business_object_attribute(
+        return await execute_typed_single_operation(
+            session,
+            action="requirement.business_object_attribute.delete",
             project_id=owned_project.id,
-            bo_id=bo_id,
-            attr_id=attr_id,
-            session=session,
-            workspace_id=ws_id,
+            project_public_id=project_id,
+            workspace_id=ws_obj.id,
+            body={},
+            path={"project_id": project_id, "bo_id": bo_id, "attr_id": attr_id},
+            actor_user_id=user.id,
         )
     except ValueError as error:
         raise HTTPException(

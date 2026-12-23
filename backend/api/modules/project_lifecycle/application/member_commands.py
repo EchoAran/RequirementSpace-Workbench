@@ -10,6 +10,7 @@ from backend.core.actor_context import ActorContext
 from backend.database.model import UserModel
 
 from .members_service import ProjectMemberService
+from ..schemas.members import ProjectMemberResponse
 
 
 @dataclass(frozen=True)
@@ -48,6 +49,20 @@ class ProjectMemberResult:
 @dataclass(frozen=True)
 class ProjectMemberRemovalResult:
     message: str = "member_removed"
+
+
+def build_project_member_response(result: ProjectMemberResult) -> ProjectMemberResponse:
+    """Build the public member result shared by HTTP and MCP callers."""
+    return ProjectMemberResponse(
+        member_id=result.member_id,
+        user_id=result.user_id,
+        email=result.email,
+        role=result.role,
+        status=result.status,
+        joined_at=result.joined_at,
+        created_at=result.created_at,
+        updated_at=result.updated_at,
+    )
 
 
 class ProjectMemberCommands:

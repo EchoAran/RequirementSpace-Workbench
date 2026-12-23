@@ -5,10 +5,29 @@ from sqlalchemy.orm import selectinload
 
 from backend.api.dependencies.auth import get_current_user
 from backend.api.dependencies.project_access import require_project_editor, require_project_member
+from backend.api.modules.collaboration.application.confirmation_binding import (
+    resolve_task_node,
+)
+from backend.api.modules.collaboration.application.confirmation_fingerprint import (
+    build_fingerprint,
+    load_node_by_identity,
+    load_node_by_physical_id,
+)
 from backend.api.modules.collaboration.application.confirmation_summary_query import (
     load_confirmation_summary,
 )
+from backend.api.modules.collaboration.application.task_creation_helpers import (
+    resolve_task_workspace,
+)
+from backend.api.modules.collaboration.application.task_read_service import (
+    list_account_tasks,
+    list_project_tasks as read_project_tasks,
+)
 from backend.api.modules.collaboration.application.task_service import TaskService
+from backend.api.modules.collaboration.application.task_commands import (
+    create_confirmation_task_command,
+    create_confirmation_tasks_batch_command,
+)
 from backend.api.modules.collaboration.schemas.tasks import (
     BatchTaskCreateRequest,
     ConfirmationSummaryResponse,
@@ -17,13 +36,16 @@ from backend.api.modules.collaboration.schemas.tasks import (
     TaskResponse,
     UserTaskResponse,
 )
-from backend.api.modules.optimistic_lock.public import NodeSnapshotService
-from backend.api.modules.optimistic_lock.public import KIND_TO_MODEL
+from backend.api.modules.optimistic_lock.public import KIND_TO_MODEL, NodeSnapshotService
+from backend.application.access import resolve_branch_access
 from backend.database.database import get_session
 from backend.database.model import (
+    BranchWorkspaceModel,
     CollaborationTaskModel,
+    ConfirmationBindingModel,
     ProjectMemberModel,
     ProjectModel,
+    RequirementBranchModel,
     UserModel,
 )
 
@@ -48,61 +70,150 @@ me_router = APIRouter(
 
 task_service = TaskService()
 
+
+async def _resolve_task_ref(
+    session,
+    project_id: int,
+    task_ref: str,
+) -> CollaborationTaskModel:
+    task = None
+    if task_ref.isdigit():
+        task = await session.get(CollaborationTaskModel, int(task_ref))
+    if task is None:
+        task = await session.scalar(
+            sa.select(CollaborationTaskModel).where(
+                CollaborationTaskModel.project_id == project_id,
+                CollaborationTaskModel.public_ref == task_ref,
+            )
+        )
+    if task is None or task.project_id != project_id:
+        raise HTTPException(status_code=404, detail="Task not found.")
+    return task
+
+
+async def _task_workspace(session, task: CollaborationTaskModel) -> tuple[str | None, int | None]:
+    """任务实际写入的分支与读取时修订；跨工作区任务不归一到任何一支。"""
+    workspace_id = task.workspace_id
+    if workspace_id is None:
+        workspace_id, _ = await resolve_task_workspace(
+            session, task, strict=False
+        )
+    if workspace_id is None:
+        return None, None
+    workspace = await session.get(BranchWorkspaceModel, workspace_id)
+    if workspace is None:
+        return None, None
+    branch_name = await session.scalar(
+        sa.select(RequirementBranchModel.name).where(
+            RequirementBranchModel.id == workspace.branch_id
+        )
+    )
+    if branch_name is None:
+        return None, None
+    return branch_name, workspace.model_revision
+
+
 async def _map_task(session, task: CollaborationTaskModel) -> TaskResponse:
     creator_email = task.creator.email if task.creator else None
     assignee_email = task.assignee.email if task.assignee else None
+    workspace_branch, model_revision = await _task_workspace(session, task)
 
     node_name = None
     content_changed = False
 
-    if task.target_type and task.target_id:
-        try:
-            model_cls = KIND_TO_MODEL.get(task.target_type.lower())
-            if model_cls:
-                node_id = int(task.target_id)
-                res = await session.execute(sa.select(model_cls).where(model_cls.id == node_id))
-                node = res.scalar_one_or_none()
-                if node:
-                    node_name = getattr(node, "name", None)
-                    if task.status == "open":
-                        snap_res = await snapshot_service.get_snapshot_and_hash(session, task.target_type, node_id)
-                        if snap_res["hash"] != task.content_hash:
-                            content_changed = True
-                elif task.status == "open":
+    if task.status == "open":
+        if task.task_type == "confirm_nodes" and task.targets:
+            for target in task.targets:
+                node = None
+                workspace_id = target.get("workspace_id") or task.workspace_id
+                if workspace_id is not None and target.get("logical_uuid"):
+                    node = await load_node_by_identity(
+                        session,
+                        project_id=task.project_id,
+                        kind=target["node_kind"],
+                        workspace_id=workspace_id,
+                        logical_uuid=target["logical_uuid"],
+                        node_id=target.get("node_id"),
+                    )
+                if node is None:
                     content_changed = True
-        except (TypeError, ValueError):
-            content_changed = task.status == "open"
-    elif task.task_type == "confirm_nodes" and task.targets:
-        try:
-            if task.status == "open":
-                for pt in task.targets:
-                    node_kind = pt["node_kind"]
-                    node_id = pt["node_id"]
-                    stored_hash = pt["hash"]
-                    snap_res = await snapshot_service.get_snapshot_and_hash(session, node_kind, node_id)
-                    if snap_res["hash"] != stored_hash:
-                        content_changed = True
-                        break
+                    break
+                _projection, current_hash = await build_fingerprint(
+                    session, target["node_kind"], node
+                )
+                if current_hash != target["hash"]:
+                    content_changed = True
+                    break
+        else:
+            node = await resolve_task_node(session, task)
+            if node is None:
+                content_changed = True
+            else:
+                _projection, current_hash = await build_fingerprint(
+                    session, task.target_type, node
+                )
+                if task.content_hash and current_hash != task.content_hash:
+                    content_changed = True
 
-            node_names = []
-            for pt in task.targets[:3]:
-                model_cls = KIND_TO_MODEL.get(pt["node_kind"].lower())
-                if model_cls:
-                    res = await session.execute(sa.select(model_cls).where(model_cls.id == int(pt["node_id"])))
-                    node = res.scalar_one_or_none()
-                    if node and getattr(node, "name", None):
-                        node_names.append(node.name)
-            if node_names:
-                node_name = ", ".join(node_names)
-                if len(task.targets) > 3:
-                    node_name += f" +{len(task.targets) - 3}"
-        except (TypeError, ValueError):
-            content_changed = task.status == "open"
+    if task.target_type and task.target_id:
+        node = await resolve_task_node(session, task)
+        if node is None:
+            try:
+                node = await load_node_by_physical_id(
+                    session,
+                    project_id=task.project_id,
+                    kind=task.target_type,
+                    node_id=int(task.target_id),
+                )
+            except (TypeError, ValueError):
+                node = None
+        if node is not None:
+            node_name = getattr(node, "name", None)
+    elif task.task_type == "confirm_nodes" and task.targets:
+        node_names = []
+        for target in task.targets[:3]:
+            model_cls = KIND_TO_MODEL.get(target["node_kind"].lower())
+            workspace_id = target.get("workspace_id") or task.workspace_id
+            node = None
+            if model_cls and workspace_id is not None:
+                node = await load_node_by_identity(
+                    session,
+                    project_id=task.project_id,
+                    kind=target["node_kind"],
+                    workspace_id=workspace_id,
+                    logical_uuid=target.get("logical_uuid"),
+                    node_id=target.get("node_id"),
+                )
+            if node is None and target.get("node_id"):
+                try:
+                    node = await load_node_by_physical_id(
+                        session,
+                        project_id=task.project_id,
+                        kind=target["node_kind"],
+                        node_id=int(target["node_id"]),
+                    )
+                except (TypeError, ValueError):
+                    node = None
+            if node is not None and getattr(node, "name", None):
+                node_names.append(node.name)
+        if node_names:
+            node_name = ", ".join(node_names)
+            if len(task.targets) > 3:
+                node_name += f" +{len(task.targets) - 3}"
+
+    completed_by_email = None
+    if task.completed_by_user_id is not None:
+        completed_by_email = await session.scalar(
+            sa.select(UserModel.email).where(
+                UserModel.id == task.completed_by_user_id
+            )
+        )
 
     return TaskResponse(
         id=task.id,
         project_id=task.project_id,
         task_type=task.task_type,
+        public_ref=task.stable_public_ref,
         title=task.title,
         description=task.description,
         target_type=task.target_type,
@@ -114,7 +225,11 @@ async def _map_task(session, task: CollaborationTaskModel) -> TaskResponse:
         assigned_to_user_id=task.assigned_to_user_id,
         content_snapshot=task.content_snapshot,
         content_hash=task.content_hash,
+        target_logical_uuid=task.target_logical_uuid,
         decision_note=task.decision_note,
+        decision_source=task.decision_source,
+        completed_by_user_id=task.completed_by_user_id,
+        completed_by_email=completed_by_email,
         due_at=task.due_at,
         completed_at=task.completed_at,
         created_at=task.created_at,
@@ -122,7 +237,9 @@ async def _map_task(session, task: CollaborationTaskModel) -> TaskResponse:
         creator_email=creator_email,
         assignee_email=assignee_email,
         node_name=node_name,
-        content_changed=content_changed
+        content_changed=content_changed,
+        workspace_branch=workspace_branch,
+        model_revision=model_revision,
     )
 
 
@@ -134,7 +251,7 @@ async def create_confirm_node_task(
     current_user: UserModel = Depends(get_current_user),
     owned_project: ProjectModel = Depends(require_project_editor),
 ):
-    task = await task_service.create_confirm_task(
+    return await create_confirmation_task_command(
         session=session,
         project_id=owned_project.id,
         creator_id=current_user.id,
@@ -144,23 +261,14 @@ async def create_confirm_node_task(
         title=req.title,
         description=req.description,
         priority=req.priority,
-        due_at=req.due_at
+        due_at=req.due_at,
     )
-    await session.commit()
-
-    # Reload with relationships
-    query = sa.select(CollaborationTaskModel).where(CollaborationTaskModel.id == task.id).options(
-        selectinload(CollaborationTaskModel.creator),
-        selectinload(CollaborationTaskModel.assignee)
-    )
-    res = await session.execute(query)
-    task_loaded = res.scalar_one()
-    return await _map_task(session, task_loaded)
 
 
 @router.get("", response_model=list[TaskResponse])
 async def list_project_tasks(
     project_id: str,
+    branch: str | None = Query(None),
     status: str | None = Query(None),
     task_type: str | None = Query(None),
     assigned_to_user_id: int | None = Query(None),
@@ -168,29 +276,30 @@ async def list_project_tasks(
     target_type: str | None = Query(None),
     target_id: str | None = Query(None),
     session: AsyncSession = Depends(get_session),
-    owned_project: ProjectModel = Depends(require_project_editor),
+    current_user: UserModel = Depends(get_current_user),
+    owned_project: ProjectModel = Depends(require_project_member),
 ):
-    conditions = [CollaborationTaskModel.project_id == owned_project.id]
-    if status:
-        conditions.append(CollaborationTaskModel.status == status)
-    if task_type:
-        conditions.append(CollaborationTaskModel.task_type == task_type)
-    if assigned_to_user_id:
-        conditions.append(CollaborationTaskModel.assigned_to_user_id == assigned_to_user_id)
-    if created_by_user_id:
-        conditions.append(CollaborationTaskModel.created_by_user_id == created_by_user_id)
-    if target_type:
-        conditions.append(CollaborationTaskModel.target_type == target_type)
-    if target_id:
-        conditions.append(CollaborationTaskModel.target_id == target_id)
-
-    query = sa.select(CollaborationTaskModel).where(sa.and_(*conditions)).options(
-        selectinload(CollaborationTaskModel.creator),
-        selectinload(CollaborationTaskModel.assignee)
-    ).order_by(CollaborationTaskModel.created_at.desc())
-
-    res = await session.execute(query)
-    tasks = res.scalars().all()
+    workspace_id = None
+    if branch:
+        branch_access = await resolve_branch_access(
+            session,
+            owned_project.id,
+            branch,
+            current_user.id,
+            require_write=False,
+        )
+        workspace_id = branch_access.workspace.id
+    tasks = await read_project_tasks(
+        session,
+        project_id=owned_project.id,
+        workspace_id=workspace_id,
+        status=status,
+        task_type=task_type,
+        assigned_to_user_id=assigned_to_user_id,
+        created_by_user_id=created_by_user_id,
+        target_type=target_type,
+        target_id=target_id,
+    )
 
     mapped_tasks = []
     for t in tasks:
@@ -201,15 +310,13 @@ async def list_project_tasks(
 @router.get("/{task_id}", response_model=TaskResponse)
 async def get_task_details(
     project_id: str,
-    task_id: int,
+    task_id: str,
     session: AsyncSession = Depends(get_session),
-    owned_project: ProjectModel = Depends(require_project_editor),
+    owned_project: ProjectModel = Depends(require_project_member),
 ):
+    task = await _resolve_task_ref(session, owned_project.id, task_id)
     query = sa.select(CollaborationTaskModel).where(
-        sa.and_(
-            CollaborationTaskModel.id == task_id,
-            CollaborationTaskModel.project_id == owned_project.id
-        )
+        CollaborationTaskModel.id == task.id
     ).options(
         selectinload(CollaborationTaskModel.creator),
         selectinload(CollaborationTaskModel.assignee)
@@ -224,7 +331,7 @@ async def get_task_details(
 @router.patch("/{task_id}/decision", response_model=TaskResponse)
 async def decide_task_endpoint(
     project_id: str,
-    task_id: int,
+    task_id: str,
     req: TaskDecisionRequest,
     session: AsyncSession = Depends(get_session),
     current_user: UserModel = Depends(get_current_user),
@@ -242,14 +349,16 @@ async def decide_task_endpoint(
     mem = res.scalar_one_or_none()
     is_admin_or_owner = mem is not None and mem.role in {"owner", "admin"}
 
+    task_row = await _resolve_task_ref(session, owned_project.id, task_id)
     task = await task_service.decide_task(
         session=session,
         project_id=owned_project.id,
-        task_id=task_id,
+        task_id=task_row.id,
         user_id=current_user.id,
         is_admin_or_owner=is_admin_or_owner,
         decision=req.decision,
-        note=req.decision_note
+        note=req.decision_note,
+        current_role=mem.role if mem else None,
     )
     await session.commit()
 
@@ -266,7 +375,7 @@ async def decide_task_endpoint(
 @router.patch("/{task_id}/cancel", response_model=TaskResponse)
 async def cancel_task_endpoint(
     project_id: str,
-    task_id: int,
+    task_id: str,
     session: AsyncSession = Depends(get_session),
     current_user: UserModel = Depends(get_current_user),
     owned_project: ProjectModel = Depends(require_project_member),
@@ -282,10 +391,11 @@ async def cancel_task_endpoint(
     mem = res.scalar_one_or_none()
     is_admin_or_owner = mem is not None and mem.role in {"owner", "admin"}
 
+    task_row = await _resolve_task_ref(session, owned_project.id, task_id)
     task = await task_service.cancel_task(
         session=session,
         project_id=owned_project.id,
-        task_id=task_id,
+        task_id=task_row.id,
         user_id=current_user.id,
         is_admin_or_owner=is_admin_or_owner
     )
@@ -301,17 +411,50 @@ async def cancel_task_endpoint(
     return await _map_task(session, task_loaded)
 
 
-@summary_router.get("/confirmation-summary", response_model=ConfirmationSummaryResponse)
-async def get_confirmation_summary(
+@summary_router.get("/confirmation-basis")
+async def get_confirmation_basis(
     project_id: str,
+    branch: str | None = Query(None),
     session: AsyncSession = Depends(get_session),
     current_user: UserModel = Depends(get_current_user),
     owned_project: ProjectModel = Depends(require_project_member),
 ):
+    branch_access = await resolve_branch_access(
+        session,
+        owned_project.id,
+        branch,
+        current_user.id,
+        require_write=False,
+    )
+    from backend.api.modules.collaboration.public import load_confirmation_basis
+
+    return await load_confirmation_basis(
+        session,
+        project_id=owned_project.id,
+        workspace_id=branch_access.workspace.id,
+    )
+
+
+@summary_router.get("/confirmation-summary", response_model=ConfirmationSummaryResponse)
+async def get_confirmation_summary(
+    project_id: str,
+    branch: str | None = Query(None),
+    session: AsyncSession = Depends(get_session),
+    current_user: UserModel = Depends(get_current_user),
+    owned_project: ProjectModel = Depends(require_project_member),
+):
+    branch_access = await resolve_branch_access(
+        session,
+        owned_project.id,
+        branch,
+        current_user.id,
+        require_write=False,
+    )
     summary = await load_confirmation_summary(
         session,
         project_id=owned_project.id,
         user_id=current_user.id,
+        workspace_id=branch_access.workspace.id,
     )
     return ConfirmationSummaryResponse(**summary)
 
@@ -324,7 +467,7 @@ async def create_confirm_nodes_task(
     current_user: UserModel = Depends(get_current_user),
     owned_project: ProjectModel = Depends(require_project_member),
 ):
-    task = await task_service.create_batch_confirm_task(
+    return await create_confirmation_tasks_batch_command(
         session=session,
         project_id=owned_project.id,
         creator_id=current_user.id,
@@ -333,86 +476,8 @@ async def create_confirm_nodes_task(
         title=req.title,
         description=req.description,
         priority=req.priority,
-        due_at=req.due_at
+        due_at=req.due_at,
     )
-    await session.commit()
-
-    query = sa.select(CollaborationTaskModel).where(CollaborationTaskModel.id == task.id).options(
-        selectinload(CollaborationTaskModel.creator),
-        selectinload(CollaborationTaskModel.assignee)
-    )
-    res = await session.execute(query)
-    task_loaded = res.scalar_one()
-    return await _map_task(session, task_loaded)
-
-
-def _build_my_task_conditions(
-    *,
-    user_id: int,
-    role: str | None,
-    status: str | None,
-    task_type: str | None,
-) -> list:
-    if role == "creator":
-        conditions = [
-            CollaborationTaskModel.created_by_user_id == user_id
-        ]
-    elif role == "both":
-        conditions = [
-            sa.or_(
-                CollaborationTaskModel.assigned_to_user_id == user_id,
-                CollaborationTaskModel.created_by_user_id == user_id,
-            )
-        ]
-    else:
-        conditions = [
-            CollaborationTaskModel.assigned_to_user_id == user_id
-        ]
-    if status:
-        conditions.append(CollaborationTaskModel.status.in_(status.split(",")))
-    if task_type:
-        conditions.append(CollaborationTaskModel.task_type == task_type)
-    return conditions
-
-
-async def _resolve_task_project_id(session, project_public_id: str) -> int | None:
-    statement = sa.select(ProjectModel).where(
-        ProjectModel.public_id == project_public_id
-    )
-    result = await session.execute(statement)
-    project = result.scalar_one_or_none()
-    return project.id if project else None
-
-
-def _build_my_tasks_query(
-    conditions: list,
-    *,
-    offset: int | None,
-    limit: int | None,
-):
-    query = (
-        sa.select(CollaborationTaskModel)
-        .where(sa.and_(*conditions))
-        .options(
-            selectinload(CollaborationTaskModel.creator),
-            selectinload(CollaborationTaskModel.assignee),
-        )
-        .order_by(CollaborationTaskModel.created_at.desc())
-    )
-    if offset is not None:
-        query = query.offset(offset)
-    if limit is not None:
-        query = query.limit(limit)
-    return query
-
-
-async def _load_task_projects(session, tasks: list) -> dict:
-    project_ids = list({task.project_id for task in tasks})
-    if not project_ids:
-        return {}
-    statement = sa.select(ProjectModel).where(ProjectModel.id.in_(project_ids))
-    result = await session.execute(statement)
-    return {project.id: project for project in result.scalars().all()}
 
 
 async def _build_user_task_response(
@@ -467,27 +532,16 @@ async def list_my_tasks(
     session: AsyncSession = Depends(get_session),
     current_user: UserModel = Depends(get_current_user),
 ):
-    conditions = _build_my_task_conditions(
+    tasks, projects_map = await list_account_tasks(
+        session,
         user_id=current_user.id,
         role=role,
         status=status,
         task_type=task_type,
-    )
-    if project_id:
-        project_id_internal = await _resolve_task_project_id(session, project_id)
-        if project_id_internal is None:
-            return []
-        conditions.append(
-            CollaborationTaskModel.project_id == project_id_internal
-        )
-    query = _build_my_tasks_query(
-        conditions,
-        offset=offset,
+        project_public_id=project_id,
         limit=limit,
+        offset=offset,
     )
-    res = await session.execute(query)
-    tasks = res.scalars().all()
-    projects_map = await _load_task_projects(session, tasks)
     return [
         await _build_user_task_response(session, task, projects_map)
         for task in tasks

@@ -17,6 +17,10 @@ from backend.api.modules.project_lifecycle.application.creation_choice_service i
     ProjectCreationChoiceAdapter,
     ProjectCreationChoiceGroupService,
 )
+from backend.application.operations import (
+    WRITE_BASIS_INITIALIZATION,
+    system_operation,
+)
 from backend.database.model import (
     ActorModel,
     Base,
@@ -133,9 +137,18 @@ class TestProjectCreationChoiceGroupService:
         first_choice = result["choices"][0]
         assert first_choice["status"] == "candidate"
 
-        # 采纳
+        # 真实流程里草稿由上一次请求先持久化；认领要求草稿已落库。
+        await db_session.commit()
+
+        # 采纳（建项写入必须登记初始化操作）
+        system_operation(
+            db_session,
+            operation_id="test.a03.accept_choice",
+            actor_user_id=1,
+            write_basis=WRITE_BASIS_INITIALIZATION,
+            resource_scope="account",
+        )
         accept_result = await service.accept_choice(
-            owner_user_id=1,
             group_id=result["id"],
             choice_id=first_choice["id"],
             session=db_session,
@@ -252,13 +265,22 @@ class TestProjectCreationChoiceGroupService:
             session=db_session,
         )
 
+        # 真实流程里草稿由上一次请求先持久化；认领要求草稿已落库。
+        await db_session.commit()
+
+        system_operation(
+            db_session,
+            operation_id="test.a03.defer_choice_group",
+            actor_user_id=1,
+            write_basis=WRITE_BASIS_INITIALIZATION,
+            resource_scope="account",
+        )
         result = await service.defer_choice_group(
             created["id"],
-            session=db_session, owner_user_id=1,
+            session=db_session,
         )
 
-        assert result["message"] == "project_created_with_deferred_choice_group"
-        assert result["choice_group"]["generation_type"] == "project_creation"
+        assert result["message"] == "project_created"
         project = (
             await db_session.execute(
                 select(ProjectModel).where(

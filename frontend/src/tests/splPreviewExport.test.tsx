@@ -24,6 +24,7 @@ vi.mock('../store/useWorkspaceStore', () => {
       findings: [],
     },
     auditLogs: [],
+    stageProgress: { previewReady: true, previewUnreadyStages: [], stages: [] },
     activeShadowDraft: null,
     getActiveShadowDraft: vi.fn().mockResolvedValue(null),
     prepareShadowDraft: vi.fn().mockResolvedValue(null),

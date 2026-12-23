@@ -455,7 +455,9 @@ class FlowService:
             workspace_id=workspace_id,
         )
 
-        session.expire_all()
+        # 只过期本流程的关系集：候选采纳在同一次事务里还持有其它 ORM 对象，
+        # 不能整会话过期，否则调用方后续读取会触发异步上下文外的惰性加载。
+        session.expire(flow, ["steps", "features", "transitions"])
 
         # Reload the flow to get clean relationships after the updates
         refreshed_flow = await load_flow_for_update(

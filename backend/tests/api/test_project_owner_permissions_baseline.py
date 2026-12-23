@@ -71,6 +71,9 @@ async def test_project_owner_permissions_isolation(test_db):
         pa = ProjectModel(name="Project A", description="A description", owner_user_id=user_a_id, user_requirements="Req A")
         session.add(pa)
         await session.flush()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=pa.id, user_id=pa.owner_user_id, role="owner", status="active"))
+        await session.flush()
         # New-world invariant: project detail builder resolves the main workspace.
         await session.run_sync(lambda s: create_initial_workspace(s, pa))
         await session.commit()

@@ -27,6 +27,7 @@ export interface BranchSummary {
   source_commit_public_id?: string | null;
   is_protected: boolean;
   is_default: boolean;
+  responsible_user_id?: number | null;
   status: string;
   created_at: string;
   updated_at: string;
@@ -145,6 +146,7 @@ export interface CommitCreateRequest {
   message: string;
   expected_head_commit_id?: number;
   expected_head_commit_public_id?: string;
+  expected_model_revision?: number;
 }
 
 // ==========================================
@@ -216,6 +218,9 @@ export interface MergeRequestDetail extends MergeRequestSummary {
   merge_base_public_id?: string | null;
   merged_commit_id?: number | null;
   merged_commit_public_id?: string | null;
+  target_model_revision?: number | null;
+  policy?: 'owner_managed' | 'independent_review';
+  policy_revision?: number;
   reviews: MergeReviewResponse[];
   comments: MergeCommentResponse[];
   can_approve: boolean;
@@ -290,6 +295,11 @@ export interface MergePreviewResponse {
   merge_base_public_id?: string | null;
   source_head_public_id?: string | null;
   target_head_public_id?: string | null;
+  // 目标分支工作区在预览时的修订；合入必须以它作为前置版本。
+  target_model_revision?: number | null;
+  policy_revision?: number;
+  source_workspace_dirty?: boolean;
+  target_workspace_dirty?: boolean;
   conflict_count: number;
   conflicts: ConflictItem[];
   auto_merged_summary: Record<string, number>;
@@ -306,6 +316,8 @@ export interface MergeRequestPayload {
   merge_base_public_id?: string | null;
   source_head_public_id?: string | null;
   target_head_public_id?: string | null;
+  target_model_revision?: number | null;
+  policy_revision?: number;
 }
 
 export interface MergeResponse {

@@ -48,6 +48,9 @@ async def seeded_project(db_session) -> tuple[int, int, int]:
     )
     db_session.add(project)
     await db_session.flush()
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    db_session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+    await db_session.flush()
     # New-world invariant: hydration resolves the branch context and loads
     # workspace-scoped entities, so attach the seed entities to the main workspace.
     _branch, main_ws = await db_session.run_sync(lambda s: create_initial_workspace(s, project))

@@ -47,8 +47,11 @@ async def _setup_fixture(session: AsyncSession):
     project = ProjectModel(owner_user_id=1, name="Test Project", description="Desc", user_requirements="Reqs")
     session.add(project)
     await session.flush()
+    from backend.database.model import ProjectMemberModel as _OwnerMember
+    session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+    await session.flush()
 
-    branch = RequirementBranchModel(project_id=project.id, name="main")
+    branch = RequirementBranchModel(project_id=project.id, responsible_user_id=1, name="main")
     session.add(branch)
     await session.flush()
 

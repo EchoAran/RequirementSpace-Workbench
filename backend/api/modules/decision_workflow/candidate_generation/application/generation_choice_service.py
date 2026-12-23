@@ -10,6 +10,7 @@ Choice group 统一候选草稿机制的核心服务层。包含：
 - GenerationChoiceApplier: 采纳时分派到具体 draft_type 的 persist 方法
 """
 import asyncio
+from copy import deepcopy
 import json
 import logging
 import os
@@ -166,6 +167,11 @@ def _build_candidate_context(
         project_id=base_context.project_id if base_context else None,
         session=base_context.session if base_context else None,
         workspace_id=base_context.workspace_id if base_context else None,
+        materialized_input=(
+            deepcopy(base_context.materialized_input)
+            if base_context is not None and base_context.materialized_input is not None
+            else None
+        ),
         strategy_id=strategy_id,
         strategy_label=label,
         strategy_description=description,

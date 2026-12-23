@@ -8,6 +8,7 @@ from backend.api.modules.project_lifecycle.application.member_commands import (
     ProjectMemberCommands,
     RemoveProjectMemberCommand,
     UpdateProjectMemberCommand,
+    build_project_member_response,
 )
 from backend.api.modules.project_lifecycle.application.members_service import ProjectMemberService
 from backend.api.modules.project_lifecycle.schemas.members import (
@@ -31,16 +32,7 @@ _commands = ProjectMemberCommands(_service)
 
 
 def _response(result) -> ProjectMemberResponse:
-    return ProjectMemberResponse(
-        member_id=result.member_id,
-        user_id=result.user_id,
-        email=result.email,
-        role=result.role,
-        status=result.status,
-        joined_at=result.joined_at,
-        created_at=result.created_at,
-        updated_at=result.updated_at,
-    )
+    return build_project_member_response(result)
 
 
 @router.get("", response_model=list[ProjectMemberResponse])

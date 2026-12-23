@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 import sqlalchemy as sa
@@ -5,6 +6,7 @@ import sqlalchemy as sa
 from backend.api.modules.optimistic_lock.public import (
     snapshot_service,
 )
+from backend.application.access import resolve_branch_access
 from backend.application.errors import ApplicationError
 from backend.database.model import (
     CollaborationTaskModel,
@@ -12,16 +14,21 @@ from backend.database.model import (
 )
 from backend.services.audit_service import AuditService
 
+from .confirmation_binding import (
+    clear_binding,
+    new_public_ref,
+    supersede_open_tasks,
+)
 from .task_creation_helpers import (
     add_assignment_notification,
     build_batch_confirmation_task,
     build_single_confirmation_task,
+    confirmation_identity,
     load_validated_target,
     mark_needs_confirmation,
     process_batch_targets,
     record_batch_task_audits,
     record_single_task_audits,
-    supersede_open_node_tasks,
     validate_task_assignee,
     validate_task_creator,
 )
@@ -35,7 +42,51 @@ BATCH_TASK_TITLE_KEY = "collaboration.taskTitles.batchConfirmation"
 def utc_now() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
+
+@dataclass(frozen=True)
+class TaskReference:
+    id: int
+    stable_ref: str
+
+
 class TaskService:
+    async def resolve_task_reference(
+        self,
+        session,
+        project_id: int,
+        task_ref: str,
+    ) -> TaskReference:
+        value = str(task_ref).strip()
+        if value.isdigit():
+            raise ApplicationError(
+                "invalid_task_reference",
+                400,
+                detail="task_ref must be a stable task reference",
+            )
+        task = await session.scalar(
+            sa.select(CollaborationTaskModel).where(
+                CollaborationTaskModel.project_id == project_id,
+                CollaborationTaskModel.public_ref == value,
+            )
+        )
+        if task is None and value.startswith("task_") and value[5:].isdigit():
+            candidate = await session.get(
+                CollaborationTaskModel, int(value[5:])
+            )
+            if (
+                candidate is not None
+                and candidate.project_id == project_id
+                and candidate.public_ref is None
+            ):
+                task = candidate
+        if task is None or task.project_id != project_id:
+            raise ApplicationError(
+                "task_not_found",
+                404,
+                detail="Task not found in this project.",
+            )
+        return TaskReference(id=task.id, stable_ref=task.stable_public_ref)
+
     async def create_confirm_task(
         self,
         session,
@@ -60,23 +111,44 @@ class TaskService:
         assignee_mem = await self._get_active_member(session, project_id, assigned_to_user_id)
         validate_task_assignee(assignee_mem)
 
-        # 3. Generate snapshot and hash & verify node belongs to project
-        snap_res, node = await load_validated_target(
+        # 3. 以逻辑身份 + 内容指纹建立任务；任务创建本身推进 needs_confirmation。
+        _snap_res, node = await load_validated_target(
             session,
             snapshot_service,
             project_id,
             node_kind,
             node_id,
         )
+        identity = await confirmation_identity(session, node)
+        if identity["branch_public_id"] is not None:
+            await resolve_branch_access(
+                session,
+                project_id,
+                identity["branch_public_id"],
+                creator_id,
+                require_write=True,
+            )
 
-        await supersede_open_node_tasks(
-            session,
-            audit_service,
-            project_id=project_id,
-            node_kind=node_kind,
-            node_id=node_id,
-            utc_now=utc_now,
-        )
+        if identity["workspace_id"] is not None:
+            await clear_binding(
+                session,
+                project_id=project_id,
+                workspace_id=identity["workspace_id"],
+                kind=node_kind,
+                logical_uuid=identity["target_logical_uuid"],
+                reason="confirmation_requested",
+                actor_id=creator_id,
+            )
+            await supersede_open_tasks(
+                session,
+                project_id=project_id,
+                workspace_id=identity["workspace_id"],
+                kind=node_kind,
+                logical_uuid=identity["target_logical_uuid"],
+                node_id=node_id,
+                reason="reassigned",
+                actor_id=creator_id,
+            )
 
         old_status = mark_needs_confirmation(node)
 
@@ -91,7 +163,8 @@ class TaskService:
             description=description,
             priority=priority,
             due_at=due_at,
-            snapshot_result=snap_res,
+            identity=identity,
+            public_ref=new_public_ref(),
         )
         session.add(task)
         await session.flush()
@@ -126,6 +199,7 @@ class TaskService:
         is_admin_or_owner: bool,
         decision: str,
         note: str | None = None,
+        current_role: str | None = None,
     ) -> CollaborationTaskModel:
         from .task_decision import decide_task
 
@@ -140,6 +214,7 @@ class TaskService:
             audit_service,
             snapshot_service,
             utc_now,
+            current_role=current_role,
         )
 
     async def cancel_task(
@@ -224,6 +299,49 @@ class TaskService:
             project_id,
             targets,
         )
+        workspace_ids = {
+            target["workspace_id"] for target in processed_targets
+        }
+        if len(workspace_ids) != 1:
+            raise ApplicationError(
+                "model_revision_scope_ambiguous",
+                409,
+                detail={
+                    "code": "model_revision_scope_ambiguous",
+                    "workspace_ids": sorted(workspace_ids),
+                },
+            )
+        first = processed_targets[0]
+        if first["branch_public_id"] is not None:
+            await resolve_branch_access(
+                session,
+                project_id,
+                first["branch_public_id"],
+                creator_id,
+                require_write=True,
+            )
+        for target in processed_targets:
+            if target["workspace_id"] is None:
+                continue
+            await clear_binding(
+                session,
+                project_id=project_id,
+                workspace_id=target["workspace_id"],
+                kind=target["node_kind"],
+                logical_uuid=target["logical_uuid"],
+                reason="confirmation_requested",
+                actor_id=creator_id,
+            )
+            await supersede_open_tasks(
+                session,
+                project_id=project_id,
+                workspace_id=target["workspace_id"],
+                kind=target["node_kind"],
+                logical_uuid=target["logical_uuid"],
+                node_id=target["node_id"],
+                reason="reassigned",
+                actor_id=creator_id,
+            )
 
         # 4. Create task
         task = build_batch_confirmation_task(
@@ -235,6 +353,9 @@ class TaskService:
             priority=priority,
             due_at=due_at,
             processed_targets=processed_targets,
+            workspace_id=first["workspace_id"],
+            branch_public_id=first["branch_public_id"],
+            public_ref=new_public_ref(),
         )
         session.add(task)
         await session.flush()  # populated task.id

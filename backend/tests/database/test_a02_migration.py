@@ -29,6 +29,52 @@ from backend.application.operations import (
 from backend.database.model import Base
 
 PRE_A02_REVISION = "20260912_000001"
+A02_REVISION = "20260915_000001"
+# A03 在 requirement_branches / generative_drafts 上新增的列；A02 数据存续用例固定在其
+# 已验收的 revision，不校验这些列。
+A03_ADDED_COLUMNS = {
+    "requirement_branches": {"responsible_user_id"},
+    "generative_drafts": {"resolved_at", "resolution_payload"},
+}
+A05_ADDED_COLUMNS = {
+    "collaboration_tasks": {
+        "public_ref",
+        "workspace_id",
+        "branch_public_id",
+        "target_logical_uuid",
+        "model_revision",
+        "completed_by_user_id",
+        "decision_source",
+    },
+}
+A05_TABLES = {"confirmation_bindings"}
+A07_ADDED_COLUMNS = {
+    "perception_jobs": {"input_basis_json"},
+}
+A08_TABLES = {
+    "oauth_clients",
+    "oauth_connections",
+    "oauth_authorization_codes",
+    "oauth_tokens",
+}
+A06_ADDED_COLUMNS = {
+    "projects": {"merge_policy", "policy_revision"},
+    "requirement_branches": {"creation_metadata_json"},
+    "merge_requests": {"target_model_revision", "policy_revision"},
+    "merge_reviews": {
+        "reviewed_source_head_id",
+        "reviewed_target_head_id",
+        "policy_revision",
+        "review_revision",
+    },
+}
+R2_KANO_LIFECYCLE_ADDED_COLUMNS = {
+    "branch_workspaces": {
+        "kano_generation_status",
+        "kano_generation_run_id",
+        "kano_generation_draft_id",
+    },
+}
 
 
 def _config(db_path) -> Config:
@@ -70,6 +116,26 @@ def _expected_schema() -> dict[str, set[str]]:
         table.name: {column.name for column in table.columns}
         for table in Base.metadata.sorted_tables
     }
+
+
+def _expected_a02_schema() -> dict[str, set[str]]:
+    """A02 已验收 revision 的列集合：当前 ORM 去掉 A03 新增列。"""
+    expected = _expected_schema()
+    for table, columns in A03_ADDED_COLUMNS.items():
+        expected[table] = expected[table] - columns
+    for table, columns in A05_ADDED_COLUMNS.items():
+        expected[table] = expected[table] - columns
+    for table in A05_TABLES:
+        expected.pop(table, None)
+    for table, columns in A06_ADDED_COLUMNS.items():
+        expected[table] = expected[table] - columns
+    for table, columns in A07_ADDED_COLUMNS.items():
+        expected[table] = expected[table] - columns
+    for table in A08_TABLES:
+        expected.pop(table, None)
+    for table, columns in R2_KANO_LIFECYCLE_ADDED_COLUMNS.items():
+        expected[table] = expected[table] - columns
+    return expected
 
 
 def _type_name(value) -> str:
@@ -146,6 +212,8 @@ def _expected_a02_constraints() -> dict:
             "response_body": ("TEXT", False),
             "model_revision": (integer, True),
             "activity_cursor": ("VARCHAR(200)", True),
+            "resource_alias": ("VARCHAR(200)", True),
+            "resource_owner_user_id": (integer, True),
             "created_at": ("DATETIME", False),
         },
         "operation_receipts.unique": [("namespace_hash",)],
@@ -153,6 +221,7 @@ def _expected_a02_constraints() -> dict:
         "operation_receipts.index": [
             (("actor_user_id",), False),
             (("created_at",), False),
+            (("resource_alias",), False),
         ],
         "activity_events.columns": {
             "id": (integer, False),
@@ -266,10 +335,10 @@ def test_existing_history_data_survives_a02_upgrade(tmp_path, monkeypatch):
 
     command.upgrade(config, PRE_A02_REVISION)
     state_json, state_hash = _seed_history(db_path)
-    command.upgrade(config, "head")
+    command.upgrade(config, A02_REVISION)
 
-    assert _alembic_version(db_path) == _head(config)
-    assert _schema(db_path) == _expected_schema()
+    assert _alembic_version(db_path) == A02_REVISION
+    assert _schema(db_path) == _expected_a02_schema()
     assert _a02_constraints(db_path) == _expected_a02_constraints()
     with sqlite3.connect(db_path) as connection:
         project = connection.execute(
@@ -307,13 +376,56 @@ def test_stamped_database_upgrade_keeps_data(tmp_path, monkeypatch):
             # 退化到 A02 之前的真实部署结构：移除 A02 表与列，模拟旧 ORM create_all 的库。
             connection.execute(text("DROP TABLE activity_events"))
             connection.execute(text("DROP TABLE operation_receipts"))
+            connection.execute(text("DROP TABLE oauth_tokens"))
+            connection.execute(text("DROP TABLE oauth_authorization_codes"))
+            connection.execute(text("DROP TABLE oauth_connections"))
+            connection.execute(text("DROP TABLE oauth_clients"))
             connection.execute(
                 text("ALTER TABLE branch_workspaces DROP COLUMN model_revision")
             )
             connection.execute(
                 text("ALTER TABLE branch_workspaces DROP COLUMN activity_sequence")
             )
+            connection.execute(
+                text("ALTER TABLE branch_workspaces DROP COLUMN kano_generation_status")
+            )
+            connection.execute(
+                text("ALTER TABLE branch_workspaces DROP COLUMN kano_generation_run_id")
+            )
+            connection.execute(
+                text("ALTER TABLE branch_workspaces DROP COLUMN kano_generation_draft_id")
+            )
             connection.execute(text("ALTER TABLE projects DROP COLUMN activity_sequence"))
+            # A03 之前的分支与草稿结构同样不存在。SQLite 无法在列被外键引用时直接 DROP，
+            # 这里按旧列集重建空表，等价于旧 ORM create_all 的结构。
+            connection.execute(text("DROP TABLE requirement_branches"))
+            connection.execute(
+                text(
+                    "CREATE TABLE requirement_branches ("
+                    "id INTEGER NOT NULL, "
+                    "public_id VARCHAR(36) NOT NULL, "
+                    "project_id INTEGER NOT NULL, "
+                    "name VARCHAR(100) NOT NULL, "
+                    "description VARCHAR(500), "
+                    "head_commit_id INTEGER, "
+                    "source_commit_id INTEGER, "
+                    "is_protected BOOLEAN NOT NULL, "
+                    "is_default BOOLEAN NOT NULL, "
+                    "created_by_user_id INTEGER, "
+                    "status VARCHAR(50) NOT NULL, "
+                    "created_at DATETIME NOT NULL, "
+                    "updated_at DATETIME NOT NULL, "
+                    "PRIMARY KEY (id), "
+                    "UNIQUE (public_id)"
+                    ")"
+                )
+            )
+            connection.execute(
+                text("ALTER TABLE generative_drafts DROP COLUMN resolved_at")
+            )
+            connection.execute(
+                text("ALTER TABLE generative_drafts DROP COLUMN resolution_payload")
+            )
     finally:
         engine.dispose()
 
@@ -354,10 +466,18 @@ def test_stamped_database_upgrade_keeps_data(tmp_path, monkeypatch):
     assert _alembic_version(db_path) == PRE_A02_REVISION
     assert "operation_receipts" not in _schema(db_path)
 
-    command.upgrade(config, "head")
+    command.upgrade(config, A02_REVISION)
 
-    assert _alembic_version(db_path) == _head(config)
-    assert _schema(db_path) == _expected_schema()
+    assert _alembic_version(db_path) == A02_REVISION
+    actual = {
+        table: columns
+        - A05_ADDED_COLUMNS.get(table, set())
+        - A06_ADDED_COLUMNS.get(table, set())
+        - A07_ADDED_COLUMNS.get(table, set())
+        for table, columns in _schema(db_path).items()
+        if table not in A05_TABLES
+    }
+    assert actual == _expected_a02_schema()
     assert _a02_constraints(db_path) == _expected_a02_constraints()
     with sqlite3.connect(db_path) as connection:
         assert connection.execute(

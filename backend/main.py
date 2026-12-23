@@ -44,6 +44,10 @@ from backend.api.modules.auth_account.routes.auth import (
 from backend.api.modules.auth_account.routes.llm_config import (
     router as account_router,
 )
+from backend.api.modules.auth_account.routes.oauth import (
+    api_router as oauth_api_router,
+    router as oauth_router,
+)
 from backend.api.modules.auth_account.routes.preferences import (
     router as preferences_router,
 )
@@ -110,6 +114,9 @@ from backend.api.modules.project_lifecycle.routes.members import (
 from backend.api.modules.project_lifecycle.routes.project import (
     router as project_router,
 )
+from backend.api.modules.project_lifecycle.routes.capabilities import (
+    router as capabilities_router,
+)
 from backend.api.modules.project_lifecycle.routes.requirements import (
     router as project_requirements_router,
 )
@@ -157,10 +164,13 @@ from backend.api.modules.version_control.diff_routes import (
 from backend.api.modules.version_control.merge_routes import (
     router as version_control_merge_router,
 )
+from backend.api.modules.version_control.policy_routes import (
+    router as version_control_policy_router,
+)
 from backend.api.modules.version_control.routes import (
     router as version_control_branch_router,
 )
-from backend.database.database import init_db
+from backend.database.database import close_session_safely, init_db
 
 
 class PerceptionStaleNotifier:
@@ -239,6 +249,12 @@ async def lifespan(fast_api: FastAPI):
         logger.info("Starting database initialization...")
         await init_db()
         logger.info("Database initialization completed successfully.")
+        from backend.application.job_recovery import recover_interrupted_jobs
+        from backend.database.database import AsyncSessionLocal
+
+        recovered = await recover_interrupted_jobs(AsyncSessionLocal)
+        if any(recovered.values()):
+            logger.warning("Recovered interrupted jobs after restart: %s", recovered)
     except Exception as e:
         logger.exception("CRITICAL: Database initialization failed during lifespan startup!")
         raise e
@@ -267,7 +283,10 @@ async def lifespan(fast_api: FastAPI):
         type(registry.scope_generation_service).__module__,
         type(registry.scope_generation_service).__name__,
     )
-    yield
+    from backend.mcp.server import mcp_lifespan
+
+    async with mcp_lifespan():
+        yield
     # 【应用关闭时执行】（可选）
     # await close_db()
 
@@ -340,8 +359,22 @@ def _with_revision_header(headers, operation, status_code: int):
     return filtered
 
 
-async def _send_error(send, error: ApplicationError, operation) -> None:
-    body = json.dumps({"detail": error.detail}, ensure_ascii=False).encode("utf-8")
+async def _send_error(
+    send, error: ApplicationError, operation, request_id: str | None = None
+) -> None:
+    if error.status_code >= 500:
+        safe_content = _safe_write_contention_content(error, request_id or "")
+        if safe_content is not None:
+            content = safe_content
+        else:
+            content = {
+                "detail": "Internal Server Error",
+                "request_id": request_id,
+                "message": "An unhandled exception occurred in the backend.",
+            }
+    else:
+        content = {"detail": error.detail}
+    body = json.dumps(content, ensure_ascii=False).encode("utf-8")
     headers = _with_revision_header(
         [
             (b"content-type", b"application/json; charset=utf-8"),
@@ -350,6 +383,8 @@ async def _send_error(send, error: ApplicationError, operation) -> None:
         operation,
         error.status_code,
     )
+    if request_id:
+        headers.append((b"x-request-id", request_id.encode("ascii")))
     await send(
         {"type": "http.response.start", "status": error.status_code, "headers": headers}
     )
@@ -378,6 +413,7 @@ class OperationCommitMiddleware:
             "started": False,
             "replaced": False,
             "messages": [],
+            "request_id": scope.get("state", {}).get("request_id"),
         }
 
         async def send_downstream(message):
@@ -412,40 +448,47 @@ class OperationCommitMiddleware:
                 return
             await send(message)
 
-        await self.app(scope, receive, send_downstream)
+        try:
+            await self.app(scope, receive, send_downstream)
 
-        operation = state["operation"]
-        if not state["capture"] or not state["started"] or operation is None:
-            return
+            operation = state["operation"]
+            if not state["capture"] or not state["started"] or operation is None:
+                return
 
-        start = state["messages"][0] if state["messages"] else None
-        body = b"".join(
-            message.get("body", b"")
-            for message in state["messages"][1:]
-            if message["type"] == "http.response.body"
-        )
-        status_code = start["status"] if start is not None else 500
-        headers = list(start.get("headers", [])) if start is not None else []
-        content_type = _content_type(headers)
-        media_type = content_type.split(";", 1)[0].strip() if content_type else None
+            start = state["messages"][0] if state["messages"] else None
+            body = b"".join(
+                message.get("body", b"")
+                for message in state["messages"][1:]
+                if message["type"] == "http.response.body"
+            )
+            status_code = start["status"] if start is not None else 500
+            headers = list(start.get("headers", [])) if start is not None else []
+            content_type = _content_type(headers)
+            media_type = content_type.split(";", 1)[0].strip() if content_type else None
 
-        operation.response_status = status_code
-        operation.response_media_type = media_type
-        if status_code < 400:
-            operation.response_body = body.decode("utf-8", "replace")
+            operation.response_status = status_code
+            operation.response_media_type = media_type
+            if status_code < 400:
+                operation.response_body = body.decode("utf-8", "replace")
 
-        await self._commit(operation, status_code, send, state)
-        if state["replaced"]:
-            return
+            await self._commit(operation, status_code, send, state)
+            if state["replaced"]:
+                return
 
-        await send(
-            {
-                "type": "http.response.start",
-                "status": status_code,
-                "headers": _with_revision_header(headers, operation, status_code),
-            }
-        )
-        await send({"type": "http.response.body", "body": body, "more_body": False})
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": status_code,
+                    "headers": _with_revision_header(headers, operation, status_code),
+                }
+            )
+            await send({"type": "http.response.body", "body": body, "more_body": False})
+        finally:
+            # 写操作会话由提交边界在回滚/提交后关闭；无响应即失败/取消时也在这里收尾，
+            # 避免请求依赖在 rollback 进行中再次 close。
+            operation = state["operation"] or scope.get("state", {}).get("operation")
+            if operation is not None and operation.session is not None:
+                await close_session_safely(operation.session)
 
     @staticmethod
     async def _commit(operation, status_code: int, send, state) -> None:
@@ -454,10 +497,13 @@ class OperationCommitMiddleware:
             return
         try:
             operation.defer_commit = False
-            if status_code >= 400:
-                await session.rollback()
-            else:
-                await session.commit()
+            import anyio
+
+            with anyio.CancelScope(shield=True):
+                if status_code >= 400:
+                    await session.rollback()
+                else:
+                    await session.commit()
         except OperationReplay as replay:
             state["replaced"] = True
             payload = (
@@ -468,6 +514,31 @@ class OperationCommitMiddleware:
             replay_operation = SimpleNamespace(
                 model_revision=replay.model_revision,
             )
+            if replay.status_code == 204:
+                # 204 回执只恢复状态与协议头；不得把 MCP 首写登记的结果正文
+                # 或长度带到线上，否则下一条 keep-alive 响应会被污染。
+                await send(
+                    {
+                        "type": "http.response.start",
+                        "status": replay.status_code,
+                        "headers": _with_revision_header(
+                            [
+                                (
+                                    b"content-type",
+                                    (replay.media_type or "application/json").encode(
+                                        "latin-1"
+                                    ),
+                                ),
+                            ],
+                            replay_operation,
+                            replay.status_code,
+                        ),
+                    }
+                )
+                await send(
+                    {"type": "http.response.body", "body": b"", "more_body": False}
+                )
+                return
             await send(
                 {
                     "type": "http.response.start",
@@ -490,7 +561,7 @@ class OperationCommitMiddleware:
             )
         except ApplicationError as error:
             state["replaced"] = True
-            await _send_error(send, error, operation)
+            await _send_error(send, error, operation, state.get("request_id"))
         except Exception:
             state["replaced"] = True
             logger.exception("operation_commit_failed")
@@ -498,9 +569,8 @@ class OperationCommitMiddleware:
                 send,
                 ApplicationError("internal_error", 500, detail="internal_error"),
                 operation,
+                state.get("request_id"),
             )
-        finally:
-            await session.close()
 
 
 app.add_middleware(OperationCommitMiddleware)
@@ -531,6 +601,36 @@ def _request_log_path(request: Request) -> str:
     if route_path:
         return route_path
     return request.url.path
+
+
+_SAFE_WRITE_CONTENTION_KEYS = ("code", "retryable", "workspace_id", "current_model_revision")
+
+
+def _safe_write_contention_content(exc, request_id: str) -> dict | None:
+    """Keep only the recognized safe write-contention contract visible to clients.
+
+    Unknown 5xx exceptions stay masked by the callers. This helper never trusts
+    arbitrary 5xx detail: it requires the stable code and retryable marker.
+    """
+    detail = getattr(exc, "detail", None)
+    if (
+        not isinstance(detail, dict)
+        or detail.get("code") != "write_contention"
+        or detail.get("retryable") is not True
+    ):
+        return None
+    safe_detail = {
+        key: detail[key]
+        for key in _SAFE_WRITE_CONTENTION_KEYS
+        if key in detail
+    }
+    return {
+        "detail": safe_detail,
+        "code": "write_contention",
+        "retryable": True,
+        "request_id": request_id,
+        "message": "write_contention",
+    }
 
 
 @app.middleware("http")
@@ -643,6 +743,18 @@ async def http_exception_handler(request: Request, exc: HTTPException):
             error_type=type(exc).__name__,
             error_detail=sanitize_message(str(exc.detail)),
         )
+        safe_content = _safe_write_contention_content(exc, request_id)
+        if safe_content is not None:
+            response = JSONResponse(status_code=exc.status_code, content=safe_content)
+            origin = request.headers.get("origin", "*")
+            if origins and "*" not in origins and origin not in origins:
+                origin = origins[0] if origins else "*"
+            response.headers["X-Request-ID"] = request_id
+            response.headers["Access-Control-Allow-Origin"] = origin
+            response.headers["Access-Control-Allow-Credentials"] = "true" if allow_credentials else "false"
+            response.headers["Access-Control-Allow-Methods"] = "*"
+            response.headers["Access-Control-Allow-Headers"] = "*"
+            return response
 
         # Get request origin to echo it back in CORS headers
         origin = request.headers.get("origin", "*")
@@ -706,6 +818,18 @@ async def application_error_handler(request: Request, exc: ApplicationError):
             error_type=type(exc).__name__,
             error_detail=sanitize_message(str(exc.detail)),
         )
+        safe_content = _safe_write_contention_content(exc, request_id)
+        if safe_content is not None:
+            response = JSONResponse(status_code=exc.status_code, content=safe_content)
+            origin = request.headers.get("origin", "*")
+            if origins and "*" not in origins and origin not in origins:
+                origin = origins[0] if origins else "*"
+            response.headers["X-Request-ID"] = request_id
+            response.headers["Access-Control-Allow-Origin"] = origin
+            response.headers["Access-Control-Allow-Credentials"] = "true" if allow_credentials else "false"
+            response.headers["Access-Control-Allow-Methods"] = "*"
+            response.headers["Access-Control-Allow-Headers"] = "*"
+            return response
 
         origin = request.headers.get("origin", "*")
         if origins and "*" not in origins and origin not in origins:
@@ -846,6 +970,7 @@ app.include_router(project_scope_router, dependencies=[Depends(require_project_m
 app.include_router(choice_router)
 app.include_router(project_requirements_router, dependencies=[Depends(require_project_member)])
 app.include_router(project_router)
+app.include_router(capabilities_router)
 app.include_router(project_members_router)
 app.include_router(project_llm_config_router)
 app.include_router(project_configuration_router)
@@ -861,6 +986,8 @@ app.include_router(collaboration_tasks_router, dependencies=[Depends(require_pro
 app.include_router(user_tasks_router)
 app.include_router(notifications_router)
 app.include_router(auth_router)
+app.include_router(oauth_router)
+app.include_router(oauth_api_router)
 app.include_router(preferences_router)
 app.include_router(account_router)
 app.include_router(project_knowledge_config_router)
@@ -869,3 +996,8 @@ app.include_router(version_control_branch_router, dependencies=[Depends(require_
 app.include_router(version_control_commit_router, dependencies=[Depends(require_project_member)])
 app.include_router(version_control_diff_router, dependencies=[Depends(require_project_member)])
 app.include_router(version_control_merge_router, dependencies=[Depends(require_project_member)])
+app.include_router(version_control_policy_router, dependencies=[Depends(require_project_member)])
+
+from backend.mcp.server import mount_mcp
+
+mount_mcp(app)

@@ -100,6 +100,10 @@ async def test_schema_cascade_deletion(tmp_path):
         )
         session.add(draft)
         await session.commit()
+        from backend.database.model import ProjectMemberModel as _OwnerMember
+        session.add(_OwnerMember(project_id=project.id, user_id=project.owner_user_id, role="owner", status="active"))
+        await session.flush()
+        await session.commit()
 
         # Check they exist
         db_user = await session.get(UserModel, user.id)

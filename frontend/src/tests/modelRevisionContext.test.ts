@@ -8,6 +8,7 @@ import {
   setRequestModelRevision,
   setRequestProject,
 } from '../lib/http';
+import { workspaceApi } from '../lib/api';
 
 const jsonResponse = (status: number, body: unknown, revision?: number) => {
   const headers = new Headers({ 'Content-Type': 'application/json' });
@@ -179,6 +180,65 @@ describe('model revision request context', () => {
     expect(sentRevision(fetchMock.mock.calls[2][1] as RequestInit)).toBeUndefined();
   });
 
+  it('binds an explicit revision target instead of the viewed branch', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(200, {}, 12));
+    vi.stubGlobal('fetch', fetchMock);
+    setRequestProject('project-a');
+    setRequestBranch('viewed');
+    setRequestModelRevision(4);
+
+    await http.post(
+      '/projects/project-a/merge-requests/mr-1/merge',
+      {},
+      { revisionTarget: { project: 'project-a', branch: 'main' } },
+    );
+
+    // 当前查看分支没有 main 的修订：不得借用 viewed 的 4。
+    expect(sentRevision(fetchMock.mock.calls[0][1] as RequestInit)).toBeUndefined();
+
+    await http.post(
+      '/projects/project-a/merge-requests/mr-1/merge',
+      {},
+      { revisionTarget: { project: 'project-a', branch: 'main' } },
+    );
+    // 响应只更新显式的目标分支，当前查看分支保持不变。
+    expect(getRequestModelRevision()).toBe(4);
+    setRequestBranch('main');
+    expect(getRequestModelRevision()).toBe(12);
+  });
+
+  it('keeps two target branches with different revisions apart', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(200, {}, 30));
+    vi.stubGlobal('fetch', fetchMock);
+    setRequestProject('p');
+    setRequestBranch('draft-branch');
+    setRequestModelRevision(7);
+    setRequestBranch('other-branch');
+    setRequestModelRevision(2);
+    setRequestBranch('viewed');
+    setRequestModelRevision(1);
+
+    await http.post('/projects/p/shadow-drafts/d-1/commit', undefined, {
+      revisionTarget: { project: 'p', branch: 'draft-branch' },
+    });
+    const first = fetchMock.mock.calls[0][1] as RequestInit;
+    expect(sentRevision(first)).toBe('7');
+
+    await http.post('/projects/p/shadow-drafts/d-1/commit', undefined, {
+      revisionTarget: { project: 'p', branch: 'other-branch' },
+    });
+    const second = fetchMock.mock.calls[1][1] as RequestInit;
+    expect(sentRevision(second)).toBe('2');
+
+    // 响应回写各自的目标分支，查看分支不受影响。
+    setRequestBranch('draft-branch');
+    expect(getRequestModelRevision()).toBe(30);
+    setRequestBranch('other-branch');
+    expect(getRequestModelRevision()).toBe(30);
+    setRequestBranch('viewed');
+    expect(getRequestModelRevision()).toBe(1);
+  });
+
   it('surfaces revision conflicts without retrying the write', async () => {
     const fetchMock = vi.fn(async () =>
       jsonResponse(409, {
@@ -199,5 +259,184 @@ describe('model revision request context', () => {
 
     expect(detail).toEqual({ code: 'revision_conflict', current_model_revision: 9 });
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('merges into an unhydrated target branch using the revision from the preview', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/merge-preview')) {
+        return jsonResponse(200, {
+          merge_base_public_id: 'base-1',
+          source_head_public_id: 'src-1',
+          target_head_public_id: 'tgt-1',
+          target_model_revision: 7,
+          conflict_count: 0,
+          conflicts: [],
+          auto_merged_summary: {},
+        });
+      }
+      return jsonResponse(200, { status: 'merged' }, 8);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    setRequestProject('project-a');
+    setRequestBranch('viewed');
+    setRequestModelRevision(3);
+
+    const preview = await workspaceApi.getMergePreview('project-a', 'mr-1', 'main');
+    await workspaceApi.performMerge(
+      'project-a',
+      'mr-1',
+      {
+        resolutions: [],
+        merge_base_public_id: preview.merge_base_public_id ?? undefined,
+        source_head_public_id: preview.source_head_public_id ?? undefined,
+        target_head_public_id: preview.target_head_public_id ?? undefined,
+      },
+      'main',
+      preview.target_model_revision,
+    );
+
+    const mergeCall = fetchMock.mock.calls.find(([url]) =>
+      String(url).split('?')[0].endsWith('/merge'),
+    );
+    // 目标分支从未水合：合入携带预览给出的目标修订，而不是当前查看分支的 3。
+    expect(sentRevision(mergeCall?.[1] as RequestInit)).toBe('7');
+    expect(getRequestModelRevision()).toBe(3);
+    setRequestBranch('main');
+    expect(getRequestModelRevision()).toBe(8);
+  });
+
+  it('stops at the revision conflict when the target moved after the preview', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/merge-preview')) {
+        return jsonResponse(200, {
+          merge_base_public_id: 'base-1',
+          source_head_public_id: 'src-1',
+          target_head_public_id: 'tgt-1',
+          target_model_revision: 7,
+          conflict_count: 0,
+          conflicts: [],
+          auto_merged_summary: {},
+        });
+      }
+      return jsonResponse(409, {
+        detail: { code: 'revision_conflict', workspace_id: 1, current_model_revision: 8 },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    setRequestProject('project-a');
+    setRequestBranch('viewed');
+    setRequestModelRevision(3);
+
+    const preview = await workspaceApi.getMergePreview('project-a', 'mr-1', 'main');
+    await expect(
+      workspaceApi.performMerge(
+        'project-a',
+        'mr-1',
+        {
+          resolutions: [],
+          merge_base_public_id: preview.merge_base_public_id ?? undefined,
+          source_head_public_id: preview.source_head_public_id ?? undefined,
+          target_head_public_id: preview.target_head_public_id ?? undefined,
+        },
+        'main',
+        preview.target_model_revision,
+      ),
+    ).rejects.toBeTruthy();
+
+    const mergeCalls = fetchMock.mock.calls.filter(([url]) =>
+      String(url).split('?')[0].endsWith('/merge'),
+    );
+    expect(mergeCalls).toHaveLength(1);
+    expect(sentRevision(mergeCalls[0][1] as RequestInit)).toBe('7');
+  });
+
+  it('keeps the confirmed preview revision when the same branch cache advanced', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/merge-preview')) {
+        return jsonResponse(200, {
+          merge_base_public_id: 'base-1',
+          source_head_public_id: 'src-1',
+          target_head_public_id: 'tgt-1',
+          target_model_revision: url.includes('mr-2') ? 8 : 7,
+          conflict_count: 0,
+          conflicts: [],
+          auto_merged_summary: {},
+        });
+      }
+      return jsonResponse(200, { status: 'merged' }, 9);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    setRequestProject('project-a');
+    setRequestBranch('viewed');
+
+    const first = await workspaceApi.getMergePreview('project-a', 'mr-1', 'main');
+    await workspaceApi.getMergePreview('project-a', 'mr-2', 'main');
+    setRequestBranch('main');
+    expect(getRequestModelRevision()).toBe(8);
+    setRequestBranch('viewed');
+
+    await workspaceApi.performMerge(
+      'project-a',
+      'mr-1',
+      {
+        resolutions: [],
+        merge_base_public_id: first.merge_base_public_id ?? undefined,
+        source_head_public_id: first.source_head_public_id ?? undefined,
+        target_head_public_id: first.target_head_public_id ?? undefined,
+      },
+      'main',
+      first.target_model_revision,
+    );
+
+    const mergeCall = fetchMock.mock.calls.find(([url]) =>
+      String(url).split('?')[0].endsWith('/merge'),
+    );
+    // 缓存已被 MR2 的预览推进到 8，MR1 仍提交自己确认的 7。
+    expect(sentRevision(mergeCall?.[1] as RequestInit)).toBe('7');
+  });
+
+  it('decides a task with the workspace revision captured on read', async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+      jsonResponse(200, { id: 11 }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    setRequestProject('project-a');
+    setRequestBranch('viewed');
+    setRequestModelRevision(3);
+
+    await workspaceApi.decideTask(
+      'project-a',
+      11,
+      { decision: 'approve' },
+      { branch: 'feature/task', revision: 12 },
+    );
+
+    const call = fetchMock.mock.calls[0];
+    expect(sentRevision(call[1] as RequestInit)).toBe('12');
+    // 当前查看分支的缓存既不参与发送，也不被本次响应改写。
+    expect(getRequestModelRevision()).toBe(3);
+  });
+
+  it('sends no revision for a task whose workspace revision was never read', async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+      jsonResponse(200, { id: 11 }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    setRequestProject('project-a');
+    setRequestBranch('viewed');
+    setRequestModelRevision(3);
+
+    await workspaceApi.decideTask(
+      'project-a',
+      11,
+      { decision: 'approve' },
+      { branch: null, revision: null },
+    );
+
+    const call = fetchMock.mock.calls[0];
+    expect(sentRevision(call[1] as RequestInit)).toBeUndefined();
   });
 });

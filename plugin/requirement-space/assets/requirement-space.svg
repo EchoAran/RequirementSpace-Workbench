@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Requirement Space">
+  <rect width="64" height="64" rx="14" fill="#0f766e"/>
+  <path d="M17 20h30v7H17zm0 12h19v7H17zm0 12h25v7H17z" fill="#ecfeff"/>
+  <circle cx="45" cy="35.5" r="5" fill="#fbbf24"/>
+</svg>

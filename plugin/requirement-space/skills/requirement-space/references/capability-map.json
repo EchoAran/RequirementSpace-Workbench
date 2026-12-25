@@ -1,0 +1,2459 @@
+{
+  "schema": "requirement-space.capability-index.v1",
+  "source_schema": "b01.capability-coverage.v8",
+  "generated_at": "2026-12-18T07:24:03Z",
+  "source_note": "Generated from B01 capability coverage. Tool names are checked against the live MCP tool catalog; business contracts remain with the backend.",
+  "unknown_tools": [],
+  "capabilities": [
+    {
+      "capability_id": "identity.read",
+      "module": "auth_account",
+      "summary": "读取当前登录用户",
+      "status": "covered",
+      "scopes": [],
+      "input_sources": [],
+      "tools": [
+        "get_connection_context"
+      ],
+      "http_routes": [
+        [
+          "GET",
+          "/api/auth/me"
+        ]
+      ]
+    },
+    {
+      "capability_id": "auth.session",
+      "module": "auth_account",
+      "summary": "注册、登录、退出浏览器会话",
+      "status": "protocol_or_decision",
+      "scopes": [],
+      "input_sources": [
+        "InlineInput"
+      ],
+      "tools": [],
+      "http_routes": [
+        [
+          "POST",
+          "/api/auth/register"
+        ],
+        [
+          "POST",
+          "/api/auth/login"
+        ],
+        [
+          "POST",
+          "/api/auth/logout"
+        ]
+      ]
+    },
+    {
+      "capability_id": "account.preferences",
+      "module": "auth_account",
+      "summary": "更新账号界面语言偏好",
+      "status": "covered",
+      "scopes": [],
+      "input_sources": [
+        "InlineInput"
+      ],
+      "tools": [
+        "update_account_preferences"
+      ],
+      "http_routes": [
+        [
+          "PUT",
+          "/api/account/preferences"
+        ]
+      ]
+    },
+    {
+      "capability_id": "account.llm_config",
+      "module": "auth_account",
+      "summary": "账号级模型凭据配置（禁止外部委托读取秘密）",
+      "status": "protocol_or_decision",
+      "scopes": [],
+      "input_sources": [
+        "InlineInput"
+      ],
+      "tools": [],
+      "http_routes": [
+        [
+          "GET",
+          "/api/account/llm-config"
+        ],
+        [
+          "PUT",
+          "/api/account/llm-config"
+        ],
+        [
+          "DELETE",
+          "/api/account/llm-config"
+        ],
+        [
+          "POST",
+          "/api/account/llm-config/test"
+        ]
+      ]
+    },
+    {
+      "capability_id": "account.llm_diagnostic",
+      "module": "main",
+      "summary": "模型连通诊断（管理员）",
+      "status": "protocol_or_decision",
+      "scopes": [],
+      "input_sources": [],
+      "tools": [],
+      "http_routes": [
+        [
+          "GET",
+          "/api/llm_test"
+        ]
+      ]
+    },
+    {
+      "capability_id": "health.read",
+      "module": "main",
+      "summary": "服务健康检查",
+      "status": "protocol_or_decision",
+      "scopes": [],
+      "input_sources": [],
+      "tools": [],
+      "http_routes": [
+        [
+          "GET",
+          "/api/health"
+        ]
+      ]
+    },
+    {
+      "capability_id": "project.create",
+      "module": "project_lifecycle",
+      "summary": "原子零模型建项",
+      "status": "covered",
+      "scopes": [
+        "project.create"
+      ],
+      "input_sources": [
+        "InlineInput"
+      ],
+      "tools": [
+        "create_project"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/blank_projects"
+        ]
+      ]
+    },
+    {
+      "capability_id": "project.creation_draft.generate",
+      "module": "project_lifecycle",
+      "summary": "生成创建前草稿/候选（不建项目）",
+      "status": "covered",
+      "scopes": [
+        "generation:invoke",
+        "project.create"
+      ],
+      "input_sources": [
+        "InlineInput"
+      ],
+      "tools": [
+        "generate_project_creation_draft"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/project_creation_drafts"
+        ],
+        [
+          "POST",
+          "/api/project_creation_drafts/{draft_id}/regenerate"
+        ]
+      ]
+    },
+    {
+      "capability_id": "project.creation_draft.confirm",
+      "module": "project_lifecycle",
+      "summary": "确认创建草稿并建项",
+      "status": "covered",
+      "scopes": [
+        "project.create"
+      ],
+      "input_sources": [
+        "InlineInput"
+      ],
+      "tools": [
+        "confirm_project_creation_draft"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/project_creation_drafts/{draft_id}/confirm"
+        ]
+      ]
+    },
+    {
+      "capability_id": "project.creation_draft.discard",
+      "module": "project_lifecycle",
+      "summary": "丢弃创建草稿",
+      "status": "covered",
+      "scopes": [
+        "project.create"
+      ],
+      "input_sources": [
+        "InlineInput"
+      ],
+      "tools": [
+        "discard_project_creation_draft"
+      ],
+      "http_routes": [
+        [
+          "DELETE",
+          "/api/project_creation_drafts/{draft_id}"
+        ]
+      ]
+    },
+    {
+      "capability_id": "project.creation_choice.generate",
+      "module": "project_lifecycle",
+      "summary": "生成建项候选组",
+      "status": "covered",
+      "scopes": [
+        "generation:invoke",
+        "project.create"
+      ],
+      "input_sources": [
+        "InlineInput"
+      ],
+      "tools": [
+        "generate_project_creation_choice"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/project_creation_choice_groups"
+        ]
+      ]
+    },
+    {
+      "capability_id": "project.creation_choice.read",
+      "module": "project_lifecycle",
+      "summary": "读取建项候选组",
+      "status": "covered",
+      "scopes": [
+        "project.create"
+      ],
+      "input_sources": [],
+      "tools": [
+        "list_project_creation_choices"
+      ],
+      "http_routes": [
+        [
+          "GET",
+          "/api/project_creation_choice_groups"
+        ],
+        [
+          "GET",
+          "/api/project_creation_choice_groups/{group_id}"
+        ]
+      ]
+    },
+    {
+      "capability_id": "project.creation_choice.decide",
+      "module": "project_lifecycle",
+      "summary": "采纳/暂缓/丢弃建项候选",
+      "status": "covered",
+      "scopes": [
+        "project.create"
+      ],
+      "input_sources": [
+        "InlineInput"
+      ],
+      "tools": [
+        "accept_project_creation_choice",
+        "defer_project_creation_choice",
+        "discard_project_creation_choice"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/project_creation_choice_groups/{group_id}/choices/{choice_id}/accept"
+        ],
+        [
+          "POST",
+          "/api/project_creation_choice_groups/{group_id}/defer"
+        ],
+        [
+          "POST",
+          "/api/project_creation_choice_groups/{group_id}/discard"
+        ]
+      ]
+    },
+    {
+      "capability_id": "project.interview",
+      "module": "project_lifecycle",
+      "summary": "建项访谈对话与完成",
+      "status": "covered",
+      "scopes": [
+        "generation:invoke",
+        "project.create"
+      ],
+      "input_sources": [
+        "InlineInput"
+      ],
+      "tools": [
+        "complete_project_interview",
+        "interview_project_chat"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/project_interview/chat"
+        ],
+        [
+          "POST",
+          "/api/project_interview/complete"
+        ]
+      ]
+    },
+    {
+      "capability_id": "project.read",
+      "module": "project_lifecycle",
+      "summary": "项目列表",
+      "status": "covered",
+      "scopes": [
+        "projects:read"
+      ],
+      "input_sources": [],
+      "tools": [
+        "list_projects"
+      ],
+      "http_routes": [
+        [
+          "GET",
+          "/api/projects"
+        ]
+      ]
+    },
+    {
+      "capability_id": "project.detail.read",
+      "module": "project_lifecycle",
+      "summary": "项目详情",
+      "status": "covered",
+      "scopes": [
+        "projects:read"
+      ],
+      "input_sources": [],
+      "tools": [
+        "get_project"
+      ],
+      "http_routes": [
+        [
+          "GET",
+          "/api/projects/{project_id}"
+        ]
+      ]
+    },
+    {
+      "capability_id": "project.audit.read",
+      "module": "project_lifecycle",
+      "summary": "读取项目审计日志",
+      "status": "covered",
+      "scopes": [
+        "projects:read"
+      ],
+      "input_sources": [],
+      "tools": [
+        "list_project_audit_logs"
+      ],
+      "http_routes": [
+        [
+          "GET",
+          "/api/projects/{project_id}/audit-logs"
+        ]
+      ]
+    },
+    {
+      "capability_id": "project.manage",
+      "module": "project_lifecycle",
+      "summary": "更新或删除项目",
+      "status": "covered",
+      "scopes": [
+        "projects:manage"
+      ],
+      "input_sources": [
+        "WorkspaceInput"
+      ],
+      "tools": [
+        "delete_project",
+        "update_project"
+      ],
+      "http_routes": [
+        [
+          "PUT",
+          "/api/projects/{project_id}"
+        ],
+        [
+          "DELETE",
+          "/api/projects/{project_id}"
+        ]
+      ]
+    },
+    {
+      "capability_id": "project.members.read",
+      "module": "project_lifecycle",
+      "summary": "读取项目成员",
+      "status": "covered",
+      "scopes": [
+        "projects:read"
+      ],
+      "input_sources": [],
+      "tools": [
+        "list_project_members"
+      ],
+      "http_routes": [
+        [
+          "GET",
+          "/api/projects/{project_id}/members"
+        ]
+      ]
+    },
+    {
+      "capability_id": "project.members.manage",
+      "module": "project_lifecycle",
+      "summary": "添加/更新/移除项目成员",
+      "status": "covered",
+      "scopes": [
+        "projects:manage"
+      ],
+      "input_sources": [
+        "WorkspaceInput"
+      ],
+      "tools": [
+        "add_project_member",
+        "remove_project_member",
+        "update_project_member"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/projects/{project_id}/members"
+        ],
+        [
+          "PATCH",
+          "/api/projects/{project_id}/members/{member_id}"
+        ],
+        [
+          "DELETE",
+          "/api/projects/{project_id}/members/{member_id}"
+        ]
+      ]
+    },
+    {
+      "capability_id": "project.configuration.read",
+      "module": "project_configuration",
+      "summary": "读取项目配置与生成策略",
+      "status": "covered",
+      "scopes": [
+        "projects:read"
+      ],
+      "input_sources": [],
+      "tools": [
+        "get_project_configuration"
+      ],
+      "http_routes": [
+        [
+          "GET",
+          "/api/projects/{project_id}/configuration"
+        ],
+        [
+          "GET",
+          "/api/projects/{project_id}/configuration/generation-strategies"
+        ]
+      ]
+    },
+    {
+      "capability_id": "project.configuration.manage",
+      "module": "project_configuration",
+      "summary": "更新项目配置、策略与知识开关",
+      "status": "covered",
+      "scopes": [
+        "projects:manage"
+      ],
+      "input_sources": [
+        "WorkspaceInput"
+      ],
+      "tools": [
+        "delete_generation_strategies",
+        "update_generation_strategies",
+        "update_project_configuration",
+        "update_project_knowledge_config"
+      ],
+      "http_routes": [
+        [
+          "PUT",
+          "/api/projects/{project_id}/configuration"
+        ],
+        [
+          "PUT",
+          "/api/projects/{project_id}/configuration/generation-strategies"
+        ],
+        [
+          "DELETE",
+          "/api/projects/{project_id}/configuration/generation-strategies"
+        ],
+        [
+          "PUT",
+          "/api/projects/{project_id}/configuration/knowledge"
+        ]
+      ]
+    },
+    {
+      "capability_id": "project.llm_config",
+      "module": "project_lifecycle",
+      "summary": "项目模型凭据配置（禁止外部委托读取秘密）",
+      "status": "protocol_or_decision",
+      "scopes": [],
+      "input_sources": [
+        "WorkspaceInput"
+      ],
+      "tools": [],
+      "http_routes": [
+        [
+          "GET",
+          "/api/projects/{project_id}/llm-config"
+        ],
+        [
+          "PUT",
+          "/api/projects/{project_id}/llm-config"
+        ],
+        [
+          "DELETE",
+          "/api/projects/{project_id}/llm-config"
+        ],
+        [
+          "POST",
+          "/api/projects/{project_id}/llm-config/test"
+        ]
+      ]
+    },
+    {
+      "capability_id": "project.requirements_text.write",
+      "module": "project_lifecycle",
+      "summary": "更新项目初始需求文本",
+      "status": "covered",
+      "scopes": [
+        "requirements:write"
+      ],
+      "input_sources": [
+        "WorkspaceInput"
+      ],
+      "tools": [
+        "update_requirements_text"
+      ],
+      "http_routes": [
+        [
+          "PUT",
+          "/api/projects/{project_id}/user-requirements"
+        ]
+      ]
+    },
+    {
+      "capability_id": "project.requirements_text.refine",
+      "module": "project_lifecycle",
+      "summary": "模型细化初始需求文本",
+      "status": "covered",
+      "scopes": [
+        "generation:invoke"
+      ],
+      "input_sources": [
+        "WorkspaceInput"
+      ],
+      "tools": [
+        "refine_requirements_text"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/projects/{project_id}/user-requirements/refine"
+        ]
+      ]
+    },
+    {
+      "capability_id": "project.stage.read",
+      "module": "project_lifecycle",
+      "summary": "读取阶段进度",
+      "status": "covered",
+      "scopes": [
+        "projects:read"
+      ],
+      "input_sources": [],
+      "tools": [
+        "get_project_stage"
+      ],
+      "http_routes": [
+        [
+          "GET",
+          "/api/projects/{project_id}/stage-progress"
+        ]
+      ]
+    },
+    {
+      "capability_id": "project.stage.transition",
+      "module": "project_lifecycle",
+      "summary": "显式推进阶段",
+      "status": "covered",
+      "scopes": [
+        "projects:manage"
+      ],
+      "input_sources": [
+        "WorkspaceInput"
+      ],
+      "tools": [
+        "transition_project_stage"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/projects/{project_id}/stage-transition"
+        ]
+      ]
+    },
+    {
+      "capability_id": "project.perception_slot.delete",
+      "module": "project_lifecycle",
+      "summary": "删除感知槽位",
+      "status": "covered",
+      "scopes": [
+        "requirements:write"
+      ],
+      "input_sources": [
+        "WorkspaceInput"
+      ],
+      "tools": [
+        "delete_perception_slot"
+      ],
+      "http_routes": [
+        [
+          "DELETE",
+          "/api/projects/{project_id}/perception-slot"
+        ]
+      ]
+    },
+    {
+      "capability_id": "project.model.read",
+      "module": "project_lifecycle",
+      "summary": "读取工作区水合、投影、活动、任务状态与确认依据",
+      "status": "covered",
+      "scopes": [
+        "requirements:read"
+      ],
+      "input_sources": [
+        "WorkspaceInput",
+        "CommitInput"
+      ],
+      "tools": [
+        "get_activity",
+        "get_confirmation_basis",
+        "get_confirmation_summary",
+        "get_job",
+        "get_object_context",
+        "get_projection",
+        "get_view_link",
+        "get_workspace_context",
+        "list_jobs",
+        "query_objects"
+      ],
+      "http_routes": [
+        [
+          "GET",
+          "/api/projects/{project_id}/hydrate"
+        ],
+        [
+          "GET",
+          "/api/projects/{project_id}/projection"
+        ],
+        [
+          "GET",
+          "/api/projects/{project_id}/activity"
+        ],
+        [
+          "GET",
+          "/api/projects/{project_id}/events"
+        ],
+        [
+          "GET",
+          "/api/projects/{project_id}/jobs"
+        ],
+        [
+          "GET",
+          "/api/projects/{project_id}/jobs/{job_ref}"
+        ],
+        [
+          "GET",
+          "/api/projects/{project_id}/confirmation-basis"
+        ],
+        [
+          "GET",
+          "/api/projects/{project_id}/confirmation-summary"
+        ]
+      ]
+    },
+    {
+      "capability_id": "requirement.actor.read",
+      "module": "requirements_core",
+      "summary": "读取参与者",
+      "status": "covered",
+      "scopes": [
+        "requirements:read"
+      ],
+      "input_sources": [],
+      "tools": [
+        "list_actors"
+      ],
+      "http_routes": [
+        [
+          "GET",
+          "/api/projects/{project_id}/actors"
+        ]
+      ]
+    },
+    {
+      "capability_id": "requirement.actor.write",
+      "module": "requirements_core",
+      "summary": "创建/更新/删除参与者",
+      "status": "covered",
+      "scopes": [
+        "requirements:write"
+      ],
+      "input_sources": [
+        "WorkspaceInput"
+      ],
+      "tools": [
+        "apply_changes",
+        "write_actor"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/projects/{project_id}/actors"
+        ],
+        [
+          "PUT",
+          "/api/projects/{project_id}/actors/{actor_id}"
+        ],
+        [
+          "DELETE",
+          "/api/projects/{project_id}/actors/{actor_id}"
+        ]
+      ]
+    },
+    {
+      "capability_id": "requirement.feature.read",
+      "module": "requirements_core",
+      "summary": "读取功能",
+      "status": "covered",
+      "scopes": [
+        "requirements:read"
+      ],
+      "input_sources": [],
+      "tools": [
+        "list_features"
+      ],
+      "http_routes": [
+        [
+          "GET",
+          "/api/projects/{project_id}/features"
+        ]
+      ]
+    },
+    {
+      "capability_id": "requirement.feature.write",
+      "module": "requirements_core",
+      "summary": "创建/更新/删除/设置功能范围",
+      "status": "covered",
+      "scopes": [
+        "requirements:write"
+      ],
+      "input_sources": [
+        "WorkspaceInput"
+      ],
+      "tools": [
+        "apply_changes",
+        "update_feature_scope",
+        "write_feature"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/projects/{project_id}/features"
+        ],
+        [
+          "PUT",
+          "/api/projects/{project_id}/features/{feature_id}"
+        ],
+        [
+          "DELETE",
+          "/api/projects/{project_id}/features/{feature_id}"
+        ],
+        [
+          "PUT",
+          "/api/projects/{project_id}/features/{feature_id}/scope"
+        ]
+      ]
+    },
+    {
+      "capability_id": "requirement.scenario.write",
+      "module": "requirements_core",
+      "summary": "创建/更新/删除场景与验收标准",
+      "status": "covered",
+      "scopes": [
+        "requirements:write"
+      ],
+      "input_sources": [
+        "WorkspaceInput"
+      ],
+      "tools": [
+        "apply_changes",
+        "write_acceptance_criterion",
+        "write_scenario"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/projects/{project_id}/scenarios"
+        ],
+        [
+          "PUT",
+          "/api/projects/{project_id}/scenarios/{scenario_id}"
+        ],
+        [
+          "DELETE",
+          "/api/projects/{project_id}/scenarios/{scenario_id}"
+        ],
+        [
+          "POST",
+          "/api/projects/{project_id}/scenarios/{scenario_id}/acceptance_criteria"
+        ],
+        [
+          "PUT",
+          "/api/projects/{project_id}/scenarios/{scenario_id}/acceptance_criteria/{ac_id}"
+        ],
+        [
+          "DELETE",
+          "/api/projects/{project_id}/scenarios/{scenario_id}/acceptance_criteria/{ac_id}"
+        ]
+      ]
+    },
+    {
+      "capability_id": "requirement.business_object.write",
+      "module": "requirements_core",
+      "summary": "创建/更新/删除业务对象与属性",
+      "status": "covered",
+      "scopes": [
+        "requirements:write"
+      ],
+      "input_sources": [
+        "WorkspaceInput"
+      ],
+      "tools": [
+        "apply_changes",
+        "manage_business_object_attributes",
+        "write_business_object"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/projects/{project_id}/business_objects"
+        ],
+        [
+          "PUT",
+          "/api/projects/{project_id}/business_objects/{bo_id}"
+        ],
+        [
+          "DELETE",
+          "/api/projects/{project_id}/business_objects/{bo_id}"
+        ],
+        [
+          "POST",
+          "/api/projects/{project_id}/business_objects/{bo_id}/attributes"
+        ],
+        [
+          "PUT",
+          "/api/projects/{project_id}/business_objects/{bo_id}/attributes/{attr_id}"
+        ],
+        [
+          "DELETE",
+          "/api/projects/{project_id}/business_objects/{bo_id}/attributes/{attr_id}"
+        ]
+      ]
+    },
+    {
+      "capability_id": "requirement.flow.read",
+      "module": "requirements_core",
+      "summary": "读取流程路径、对象使用与迁移",
+      "status": "covered",
+      "scopes": [
+        "requirements:read"
+      ],
+      "input_sources": [],
+      "tools": [
+        "get_flow"
+      ],
+      "http_routes": [
+        [
+          "GET",
+          "/api/projects/{project_id}/flows/{flow_id}/object-usage"
+        ],
+        [
+          "GET",
+          "/api/projects/{project_id}/flows/{flow_id}/paths"
+        ],
+        [
+          "GET",
+          "/api/projects/{project_id}/flows/{flow_id}/transitions"
+        ],
+        [
+          "GET",
+          "/api/projects/{project_id}/flows/{flow_id}/transitions/{transition_id}"
+        ]
+      ]
+    },
+    {
+      "capability_id": "requirement.flow.write",
+      "module": "requirements_core",
+      "summary": "创建/更新/删除流程、步骤与迁移",
+      "status": "covered",
+      "scopes": [
+        "requirements:write"
+      ],
+      "input_sources": [
+        "WorkspaceInput"
+      ],
+      "tools": [
+        "apply_changes",
+        "manage_flow_steps",
+        "manage_flow_transitions",
+        "write_flow"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/projects/{project_id}/flows"
+        ],
+        [
+          "PUT",
+          "/api/projects/{project_id}/flows/{flow_id}"
+        ],
+        [
+          "DELETE",
+          "/api/projects/{project_id}/flows/{flow_id}"
+        ],
+        [
+          "POST",
+          "/api/projects/{project_id}/flows/{flow_id}/steps"
+        ],
+        [
+          "PUT",
+          "/api/projects/{project_id}/flows/{flow_id}/steps/reorder"
+        ],
+        [
+          "PUT",
+          "/api/projects/{project_id}/flows/{flow_id}/steps/{step_id}"
+        ],
+        [
+          "DELETE",
+          "/api/projects/{project_id}/flows/{flow_id}/steps/{step_id}"
+        ],
+        [
+          "POST",
+          "/api/projects/{project_id}/flows/{flow_id}/transitions"
+        ],
+        [
+          "PUT",
+          "/api/projects/{project_id}/flows/{flow_id}/transitions/{transition_id}"
+        ],
+        [
+          "DELETE",
+          "/api/projects/{project_id}/flows/{flow_id}/transitions/{transition_id}"
+        ]
+      ]
+    },
+    {
+      "capability_id": "requirement.flow.refine",
+      "module": "requirements_core",
+      "summary": "模型细化流程",
+      "status": "covered",
+      "scopes": [
+        "generation:invoke"
+      ],
+      "input_sources": [
+        "WorkspaceInput"
+      ],
+      "tools": [
+        "refine_flow"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/projects/{project_id}/flows/refine"
+        ]
+      ]
+    },
+    {
+      "capability_id": "requirement.rule.read",
+      "module": "requirements_core",
+      "summary": "读取规则与规则链接",
+      "status": "covered",
+      "scopes": [
+        "requirements:read"
+      ],
+      "input_sources": [],
+      "tools": [
+        "list_rules"
+      ],
+      "http_routes": [
+        [
+          "GET",
+          "/api/projects/{project_id}/rules"
+        ],
+        [
+          "GET",
+          "/api/projects/{project_id}/rules/{rule_id}"
+        ]
+      ]
+    },
+    {
+      "capability_id": "requirement.rule.write",
+      "module": "requirements_core",
+      "summary": "创建/更新/删除规则、链接与关联",
+      "status": "covered",
+      "scopes": [
+        "requirements:write"
+      ],
+      "input_sources": [
+        "WorkspaceInput"
+      ],
+      "tools": [
+        "apply_changes",
+        "manage_rule_links",
+        "write_domain_rule"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/projects/{project_id}/rules"
+        ],
+        [
+          "PUT",
+          "/api/projects/{project_id}/rules/{rule_id}"
+        ],
+        [
+          "DELETE",
+          "/api/projects/{project_id}/rules/{rule_id}"
+        ],
+        [
+          "PUT",
+          "/api/projects/{project_id}/rules/associations"
+        ],
+        [
+          "POST",
+          "/api/projects/{project_id}/rules/{rule_id}/links"
+        ],
+        [
+          "PATCH",
+          "/api/projects/{project_id}/rules/{rule_id}/links/{link_id}"
+        ],
+        [
+          "DELETE",
+          "/api/projects/{project_id}/rules/{rule_id}/links/{link_id}"
+        ]
+      ]
+    },
+    {
+      "capability_id": "requirement.scope.kano",
+      "module": "requirements_core",
+      "summary": "重置或跳过 Scope Kano 评估",
+      "status": "covered",
+      "scopes": [
+        "requirements:write"
+      ],
+      "input_sources": [
+        "WorkspaceInput"
+      ],
+      "tools": [
+        "set_scope_kano"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/projects/{project_id}/scope/reset_kano"
+        ],
+        [
+          "POST",
+          "/api/projects/{project_id}/scope/skip_kano"
+        ]
+      ]
+    },
+    {
+      "capability_id": "requirement.node_status.write",
+      "module": "requirements_core",
+      "summary": "直接确认/更新节点状态",
+      "status": "covered",
+      "scopes": [
+        "requirements:write"
+      ],
+      "input_sources": [
+        "WorkspaceInput"
+      ],
+      "tools": [
+        "batch_update_node_status",
+        "update_node_status"
+      ],
+      "http_routes": [
+        [
+          "PATCH",
+          "/api/projects/{project_id}/node-status"
+        ],
+        [
+          "PATCH",
+          "/api/projects/{project_id}/node-status/batch"
+        ]
+      ]
+    },
+    {
+      "capability_id": "generation.draft.generate",
+      "module": "requirements_core",
+      "summary": "生成或重生成 What/How/Scope 草稿",
+      "status": "covered",
+      "scopes": [
+        "generation:invoke"
+      ],
+      "input_sources": [
+        "InlineInput",
+        "WorkspaceInput"
+      ],
+      "tools": [
+        "generate_requirement_draft"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/actor_generation_drafts"
+        ],
+        [
+          "POST",
+          "/api/actor_generation_drafts/{draft_id}/regenerate"
+        ],
+        [
+          "POST",
+          "/api/feature_generation_drafts"
+        ],
+        [
+          "POST",
+          "/api/feature_generation_drafts/{draft_id}/regenerate"
+        ],
+        [
+          "POST",
+          "/api/flow_generation_drafts"
+        ],
+        [
+          "POST",
+          "/api/flow_generation_drafts/{draft_id}/regenerate"
+        ],
+        [
+          "POST",
+          "/api/scenario_generation_drafts/single"
+        ],
+        [
+          "POST",
+          "/api/scenario_generation_drafts/full"
+        ],
+        [
+          "POST",
+          "/api/scenario_generation_drafts/{draft_id}/regenerate"
+        ],
+        [
+          "POST",
+          "/api/acceptance_criteria_generation_drafts/single"
+        ],
+        [
+          "POST",
+          "/api/acceptance_criteria_generation_drafts/batch"
+        ],
+        [
+          "POST",
+          "/api/acceptance_criteria_generation_drafts/full"
+        ],
+        [
+          "POST",
+          "/api/acceptance_criteria_generation_drafts/{draft_id}/regenerate"
+        ],
+        [
+          "POST",
+          "/api/scope_generation_drafts"
+        ],
+        [
+          "POST",
+          "/api/scope_generation_drafts/{draft_id}/regenerate"
+        ]
+      ]
+    },
+    {
+      "capability_id": "generation.draft.confirm",
+      "module": "requirements_core",
+      "summary": "确认生成草稿写入需求事实",
+      "status": "covered",
+      "scopes": [
+        "requirements:write"
+      ],
+      "input_sources": [
+        "WorkspaceInput"
+      ],
+      "tools": [
+        "confirm_generation_draft"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/actor_generation_drafts/{draft_id}/confirm"
+        ],
+        [
+          "POST",
+          "/api/feature_generation_drafts/{draft_id}/confirm"
+        ],
+        [
+          "POST",
+          "/api/flow_generation_drafts/{draft_id}/confirm"
+        ],
+        [
+          "POST",
+          "/api/scenario_generation_drafts/{draft_id}/confirm"
+        ],
+        [
+          "POST",
+          "/api/acceptance_criteria_generation_drafts/{draft_id}/confirm"
+        ],
+        [
+          "POST",
+          "/api/scope_generation_drafts/{draft_id}/confirm"
+        ]
+      ]
+    },
+    {
+      "capability_id": "generation.draft.discard",
+      "module": "requirements_core",
+      "summary": "删除生成草稿",
+      "status": "covered",
+      "scopes": [
+        "requirements:write"
+      ],
+      "input_sources": [
+        "WorkspaceInput"
+      ],
+      "tools": [
+        "discard_generation_draft"
+      ],
+      "http_routes": [
+        [
+          "DELETE",
+          "/api/actor_generation_drafts/{draft_id}"
+        ],
+        [
+          "DELETE",
+          "/api/feature_generation_drafts/{draft_id}"
+        ],
+        [
+          "DELETE",
+          "/api/flow_generation_drafts/{draft_id}"
+        ],
+        [
+          "DELETE",
+          "/api/scenario_generation_drafts/{draft_id}"
+        ],
+        [
+          "DELETE",
+          "/api/acceptance_criteria_generation_drafts/{draft_id}"
+        ],
+        [
+          "DELETE",
+          "/api/scope_generation_drafts/{draft_id}"
+        ]
+      ]
+    },
+    {
+      "capability_id": "perception.draft.generate",
+      "module": "diagnosis_quality",
+      "summary": "生成感知槽位草稿",
+      "status": "covered",
+      "scopes": [
+        "generation:invoke"
+      ],
+      "input_sources": [
+        "WorkspaceInput"
+      ],
+      "tools": [
+        "generate_perception_draft"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/perception_slot_filling_drafts/actor"
+        ],
+        [
+          "POST",
+          "/api/perception_slot_filling_drafts/feature"
+        ],
+        [
+          "POST",
+          "/api/perception_slot_filling_drafts/scenario"
+        ],
+        [
+          "POST",
+          "/api/perception_slot_filling_drafts/flow"
+        ],
+        [
+          "POST",
+          "/api/perception_slot_filling_drafts/acceptance_criteria"
+        ],
+        [
+          "POST",
+          "/api/perception_slot_filling_drafts/{draft_id}/regenerate"
+        ]
+      ]
+    },
+    {
+      "capability_id": "perception.draft.confirm",
+      "module": "diagnosis_quality",
+      "summary": "确认感知草稿",
+      "status": "covered",
+      "scopes": [
+        "requirements:write"
+      ],
+      "input_sources": [
+        "WorkspaceInput"
+      ],
+      "tools": [
+        "confirm_perception_draft"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/perception_slot_filling_drafts/{draft_id}/confirm"
+        ]
+      ]
+    },
+    {
+      "capability_id": "perception.draft.discard",
+      "module": "diagnosis_quality",
+      "summary": "删除感知草稿",
+      "status": "covered",
+      "scopes": [
+        "requirements:write"
+      ],
+      "input_sources": [
+        "WorkspaceInput"
+      ],
+      "tools": [
+        "discard_perception_draft"
+      ],
+      "http_routes": [
+        [
+          "DELETE",
+          "/api/perception_slot_filling_drafts/{draft_id}"
+        ]
+      ]
+    },
+    {
+      "capability_id": "ai.generate",
+      "module": "ai_interaction",
+      "summary": "AI 解释、协作添加与对象草稿生成",
+      "status": "covered",
+      "scopes": [
+        "generation:invoke"
+      ],
+      "input_sources": [
+        "WorkspaceInput",
+        "InlineInput"
+      ],
+      "tools": [
+        "ai_explain",
+        "create_ai_session",
+        "generate_ai_draft",
+        "send_ai_message"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/ai/explain"
+        ],
+        [
+          "POST",
+          "/api/ai_add_sessions"
+        ],
+        [
+          "POST",
+          "/api/ai_add_sessions/{session_id}/messages"
+        ],
+        [
+          "POST",
+          "/api/ai_add_sessions/{session_id}/generate_draft"
+        ]
+      ]
+    },
+    {
+      "capability_id": "ai.read",
+      "module": "ai_interaction",
+      "summary": "读取 AI 会话与消息",
+      "status": "covered",
+      "scopes": [
+        "requirements:read"
+      ],
+      "input_sources": [],
+      "tools": [
+        "get_ai_session"
+      ],
+      "http_routes": [
+        [
+          "GET",
+          "/api/ai_add_sessions/{session_id}"
+        ],
+        [
+          "GET",
+          "/api/ai_add_sessions/{session_id}/messages"
+        ]
+      ]
+    },
+    {
+      "capability_id": "ai.object_draft.confirm",
+      "module": "ai_interaction",
+      "summary": "确认 AI 对象草稿",
+      "status": "covered",
+      "scopes": [
+        "requirements:write"
+      ],
+      "input_sources": [
+        "WorkspaceInput"
+      ],
+      "tools": [
+        "confirm_ai_object_draft"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/ai_object_generation_drafts/{draft_id}/confirm"
+        ]
+      ]
+    },
+    {
+      "capability_id": "ai.object_draft.discard",
+      "module": "ai_interaction",
+      "summary": "删除 AI 对象草稿",
+      "status": "covered",
+      "scopes": [
+        "requirements:write"
+      ],
+      "input_sources": [
+        "WorkspaceInput"
+      ],
+      "tools": [
+        "discard_ai_object_draft"
+      ],
+      "http_routes": [
+        [
+          "DELETE",
+          "/api/ai_object_generation_drafts/{draft_id}"
+        ]
+      ]
+    },
+    {
+      "capability_id": "candidate.generate",
+      "module": "decision_workflow",
+      "summary": "生成候选组或候选重生成",
+      "status": "covered",
+      "scopes": [
+        "generation:invoke"
+      ],
+      "input_sources": [
+        "WorkspaceInput"
+      ],
+      "tools": [
+        "create_candidate_group",
+        "generate_candidate_group",
+        "regenerate_candidate_choice",
+        "regenerate_candidate_group"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/generation_choice_groups"
+        ],
+        [
+          "POST",
+          "/api/projects/{project_id}/choice_groups/{group_id}/regenerate"
+        ],
+        [
+          "POST",
+          "/api/projects/{project_id}/choices/{choice_id}/regenerate"
+        ]
+      ]
+    },
+    {
+      "capability_id": "candidate.read",
+      "module": "decision_workflow",
+      "summary": "读取候选组与候选预览",
+      "status": "covered",
+      "scopes": [
+        "requirements:read"
+      ],
+      "input_sources": [
+        "WorkspaceInput"
+      ],
+      "tools": [
+        "get_candidate_group",
+        "list_candidates",
+        "preview_candidate"
+      ],
+      "http_routes": [
+        [
+          "GET",
+          "/api/projects/{project_id}/choice_groups"
+        ],
+        [
+          "GET",
+          "/api/projects/{project_id}/choice_groups/{group_id}"
+        ],
+        [
+          "POST",
+          "/api/projects/{project_id}/choices/{choice_id}/preview"
+        ]
+      ]
+    },
+    {
+      "capability_id": "candidate.decide",
+      "module": "decision_workflow",
+      "summary": "采纳/拒绝候选或提交候选操作集",
+      "status": "covered",
+      "scopes": [
+        "requirements:write"
+      ],
+      "input_sources": [
+        "WorkspaceInput"
+      ],
+      "tools": [
+        "accept_candidate",
+        "discard_candidate_group",
+        "reject_candidate",
+        "submit_candidate_operations"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/projects/{project_id}/choice_groups/operations"
+        ],
+        [
+          "POST",
+          "/api/projects/{project_id}/choice_groups/{group_id}/discard"
+        ],
+        [
+          "POST",
+          "/api/projects/{project_id}/choices/{choice_id}/accept"
+        ],
+        [
+          "POST",
+          "/api/projects/{project_id}/choices/{choice_id}/reject"
+        ]
+      ]
+    },
+    {
+      "capability_id": "collaboration.task.read",
+      "module": "collaboration",
+      "summary": "读取项目协作任务与详情",
+      "status": "covered",
+      "scopes": [
+        "collaboration:read"
+      ],
+      "input_sources": [],
+      "tools": [
+        "get_task",
+        "list_tasks"
+      ],
+      "http_routes": [
+        [
+          "GET",
+          "/api/projects/{project_id}/tasks"
+        ],
+        [
+          "GET",
+          "/api/projects/{project_id}/tasks/{task_id}"
+        ]
+      ]
+    },
+    {
+      "capability_id": "collaboration.task.write",
+      "module": "collaboration",
+      "summary": "创建确认任务、取消或提交决定",
+      "status": "covered",
+      "scopes": [
+        "collaboration:write"
+      ],
+      "input_sources": [
+        "WorkspaceInput"
+      ],
+      "tools": [
+        "cancel_task",
+        "create_confirmation_task",
+        "create_confirmation_tasks_batch",
+        "decide_task"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/projects/{project_id}/tasks/confirm-node"
+        ],
+        [
+          "POST",
+          "/api/projects/{project_id}/tasks/confirm-nodes"
+        ],
+        [
+          "PATCH",
+          "/api/projects/{project_id}/tasks/{task_id}/cancel"
+        ],
+        [
+          "PATCH",
+          "/api/projects/{project_id}/tasks/{task_id}/decision"
+        ]
+      ]
+    },
+    {
+      "capability_id": "collaboration.me.tasks",
+      "module": "collaboration",
+      "summary": "跨项目读取我的任务",
+      "status": "covered",
+      "scopes": [
+        "collaboration:read"
+      ],
+      "input_sources": [],
+      "tools": [
+        "list_my_tasks"
+      ],
+      "http_routes": [
+        [
+          "GET",
+          "/api/me/tasks"
+        ]
+      ]
+    },
+    {
+      "capability_id": "collaboration.notifications.read",
+      "module": "collaboration",
+      "summary": "读取我的通知",
+      "status": "covered",
+      "scopes": [
+        "collaboration:read"
+      ],
+      "input_sources": [],
+      "tools": [
+        "list_notifications"
+      ],
+      "http_routes": [
+        [
+          "GET",
+          "/api/me/notifications"
+        ]
+      ]
+    },
+    {
+      "capability_id": "collaboration.notifications.write",
+      "module": "collaboration",
+      "summary": "标记通知已读",
+      "status": "covered",
+      "scopes": [
+        "collaboration:write"
+      ],
+      "input_sources": [
+        "WorkspaceInput"
+      ],
+      "tools": [
+        "mark_notifications_read"
+      ],
+      "http_routes": [
+        [
+          "PUT",
+          "/api/me/notifications/read"
+        ]
+      ]
+    },
+    {
+      "capability_id": "version.branch.read",
+      "module": "version_control",
+      "summary": "读取分支、活动分支与偏好",
+      "status": "covered",
+      "scopes": [
+        "versions:read"
+      ],
+      "input_sources": [],
+      "tools": [
+        "get_active_branch",
+        "get_branch",
+        "list_branches"
+      ],
+      "http_routes": [
+        [
+          "GET",
+          "/api/projects/{project_id}/branches"
+        ],
+        [
+          "GET",
+          "/api/projects/{project_id}/branches/active"
+        ],
+        [
+          "GET",
+          "/api/projects/{project_id}/branches/active/preference"
+        ],
+        [
+          "GET",
+          "/api/projects/{project_id}/branches/{branch_ref}"
+        ]
+      ]
+    },
+    {
+      "capability_id": "version.branch.write",
+      "module": "version_control",
+      "summary": "创建/改名/删除/转交分支与活动分支偏好",
+      "status": "covered",
+      "scopes": [
+        "versions:write"
+      ],
+      "input_sources": [
+        "WorkspaceInput",
+        "InlineInput",
+        "CommitInput"
+      ],
+      "tools": [
+        "create_branch",
+        "delete_branch",
+        "rename_branch",
+        "set_active_branch",
+        "transfer_branch_responsibility"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/projects/{project_id}/branches"
+        ],
+        [
+          "PUT",
+          "/api/projects/{project_id}/branches/active"
+        ],
+        [
+          "PUT",
+          "/api/projects/{project_id}/branches/active/preference"
+        ],
+        [
+          "PATCH",
+          "/api/projects/{project_id}/branches/{branch_ref}/responsible"
+        ],
+        [
+          "PATCH",
+          "/api/projects/{project_id}/branches/{branch_ref}"
+        ],
+        [
+          "DELETE",
+          "/api/projects/{project_id}/branches/{branch_ref}"
+        ]
+      ]
+    },
+    {
+      "capability_id": "version.commit.read",
+      "module": "version_control",
+      "summary": "读取提交、差异与影响预览",
+      "status": "covered",
+      "scopes": [
+        "versions:read"
+      ],
+      "input_sources": [
+        "WorkspaceInput",
+        "CommitInput"
+      ],
+      "tools": [
+        "get_changes",
+        "get_diff",
+        "get_entity_diff",
+        "list_history",
+        "preview_scope_impact"
+      ],
+      "http_routes": [
+        [
+          "GET",
+          "/api/projects/{project_id}/commits"
+        ],
+        [
+          "GET",
+          "/api/projects/{project_id}/commits/{commit_ref}"
+        ],
+        [
+          "GET",
+          "/api/projects/{project_id}/diff"
+        ],
+        [
+          "GET",
+          "/api/projects/{project_id}/diff/entities/{entity_uuid}"
+        ],
+        [
+          "POST",
+          "/api/projects/{project_id}/impact-preview"
+        ]
+      ]
+    },
+    {
+      "capability_id": "version.commit.write",
+      "module": "version_control",
+      "summary": "提交、应用候选操作集并恢复历史",
+      "status": "covered",
+      "scopes": [
+        "versions:write"
+      ],
+      "input_sources": [
+        "WorkspaceInput",
+        "InlineInput",
+        "CommitInput"
+      ],
+      "tools": [
+        "apply_and_commit",
+        "create_commit",
+        "revert_commit"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/projects/{project_id}/commits"
+        ],
+        [
+          "POST",
+          "/api/projects/{project_id}/commits/apply"
+        ],
+        [
+          "POST",
+          "/api/projects/{project_id}/commits/{commit_ref}/revert"
+        ]
+      ]
+    },
+    {
+      "capability_id": "version.mr.read",
+      "module": "version_control",
+      "summary": "读取合并请求与合并预览",
+      "status": "covered",
+      "scopes": [
+        "versions:read"
+      ],
+      "input_sources": [
+        "WorkspaceInput",
+        "CommitInput"
+      ],
+      "tools": [
+        "get_merge_request",
+        "list_merge_requests",
+        "preview_merge_request"
+      ],
+      "http_routes": [
+        [
+          "GET",
+          "/api/projects/{project_id}/merge-requests"
+        ],
+        [
+          "GET",
+          "/api/projects/{project_id}/merge-requests/{mr_ref}"
+        ],
+        [
+          "GET",
+          "/api/projects/{project_id}/merge-requests/{mr_ref}/merge-preview"
+        ],
+        [
+          "POST",
+          "/api/projects/{project_id}/merge-requests/preview"
+        ]
+      ]
+    },
+    {
+      "capability_id": "version.mr.write",
+      "module": "version_control",
+      "summary": "创建/关闭/评论/审核/合入合并请求",
+      "status": "covered",
+      "scopes": [
+        "versions:write"
+      ],
+      "input_sources": [
+        "WorkspaceInput"
+      ],
+      "tools": [
+        "add_merge_request_comment",
+        "close_merge_request",
+        "create_merge_request",
+        "merge_merge_request",
+        "reopen_merge_request_comment",
+        "resolve_merge_request_comment",
+        "review_merge_request"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/projects/{project_id}/merge-requests"
+        ],
+        [
+          "POST",
+          "/api/projects/{project_id}/merge-requests/{mr_ref}/close"
+        ],
+        [
+          "POST",
+          "/api/projects/{project_id}/merge-requests/{mr_ref}/comments"
+        ],
+        [
+          "POST",
+          "/api/projects/{project_id}/merge-requests/{mr_ref}/comments/{comment_id}/resolve"
+        ],
+        [
+          "POST",
+          "/api/projects/{project_id}/merge-requests/{mr_ref}/comments/{comment_id}/reopen"
+        ],
+        [
+          "POST",
+          "/api/projects/{project_id}/merge-requests/{mr_ref}/review"
+        ],
+        [
+          "POST",
+          "/api/projects/{project_id}/merge-requests/{mr_ref}/merge"
+        ]
+      ]
+    },
+    {
+      "capability_id": "version.policy.read",
+      "module": "version_control",
+      "summary": "读取合入策略与策略版本",
+      "status": "covered",
+      "scopes": [
+        "versions:read"
+      ],
+      "input_sources": [],
+      "tools": [
+        "get_merge_policy"
+      ],
+      "http_routes": [
+        [
+          "GET",
+          "/api/projects/{project_id}/merge-policy"
+        ]
+      ]
+    },
+    {
+      "capability_id": "version.policy.write",
+      "module": "version_control",
+      "summary": "配置合入策略",
+      "status": "covered",
+      "scopes": [
+        "versions:write"
+      ],
+      "input_sources": [
+        "WorkspaceInput"
+      ],
+      "tools": [
+        "update_merge_policy"
+      ],
+      "http_routes": [
+        [
+          "PUT",
+          "/api/projects/{project_id}/merge-policy"
+        ]
+      ]
+    },
+    {
+      "capability_id": "knowledge.account.read",
+      "module": "project_knowledge",
+      "summary": "读取知识总开关与账号知识工作区文档",
+      "status": "covered",
+      "scopes": [
+        "knowledge:read"
+      ],
+      "input_sources": [],
+      "tools": [
+        "get_knowledge_config",
+        "list_account_knowledge_documents"
+      ],
+      "http_routes": [
+        [
+          "GET",
+          "/api/knowledge/config"
+        ],
+        [
+          "GET",
+          "/api/knowledge_workspaces/{workspace_id}/documents"
+        ]
+      ]
+    },
+    {
+      "capability_id": "knowledge.account.write",
+      "module": "project_knowledge",
+      "summary": "创建账号知识工作区并上传/删除/重试工作区文档",
+      "status": "covered",
+      "scopes": [
+        "knowledge:write"
+      ],
+      "input_sources": [
+        "InlineInput"
+      ],
+      "tools": [
+        "create_knowledge_workspace",
+        "delete_knowledge_document",
+        "retry_knowledge_document",
+        "upload_knowledge_document"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/knowledge_workspaces"
+        ],
+        [
+          "POST",
+          "/api/knowledge_workspaces/{workspace_id}/documents"
+        ],
+        [
+          "DELETE",
+          "/api/knowledge_workspaces/{workspace_id}/documents/{document_id}"
+        ],
+        [
+          "POST",
+          "/api/knowledge_workspaces/{workspace_id}/documents/{document_id}/retry"
+        ]
+      ]
+    },
+    {
+      "capability_id": "knowledge.project.read",
+      "module": "project_knowledge",
+      "summary": "读取项目知识文档",
+      "status": "covered",
+      "scopes": [
+        "knowledge:read"
+      ],
+      "input_sources": [],
+      "tools": [
+        "list_project_knowledge_documents"
+      ],
+      "http_routes": [
+        [
+          "GET",
+          "/api/projects/{project_id}/knowledge/documents"
+        ]
+      ]
+    },
+    {
+      "capability_id": "knowledge.project.write",
+      "module": "project_knowledge",
+      "summary": "上传/更新/删除/重试项目知识文档",
+      "status": "covered",
+      "scopes": [
+        "knowledge:write"
+      ],
+      "input_sources": [
+        "WorkspaceInput",
+        "InlineInput"
+      ],
+      "tools": [
+        "delete_project_knowledge_document",
+        "retry_project_knowledge_document",
+        "set_project_knowledge_ai_enabled",
+        "upload_project_knowledge_document"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/projects/{project_id}/knowledge/documents"
+        ],
+        [
+          "PATCH",
+          "/api/projects/{project_id}/knowledge/documents/{document_id}"
+        ],
+        [
+          "DELETE",
+          "/api/projects/{project_id}/knowledge/documents/{document_id}"
+        ],
+        [
+          "POST",
+          "/api/projects/{project_id}/knowledge/documents/{document_id}/retry"
+        ]
+      ]
+    },
+    {
+      "capability_id": "diagnostics.finding.read",
+      "module": "diagnosis_quality",
+      "summary": "读取质量发现与指标",
+      "status": "covered",
+      "scopes": [
+        "diagnostics:read"
+      ],
+      "input_sources": [],
+      "tools": [
+        "get_quality_metrics",
+        "list_findings"
+      ],
+      "http_routes": [
+        [
+          "GET",
+          "/api/projects/{project_id}/findings"
+        ],
+        [
+          "GET",
+          "/api/projects/{project_id}/quality-metrics"
+        ]
+      ]
+    },
+    {
+      "capability_id": "diagnostics.finding.write",
+      "module": "diagnosis_quality",
+      "summary": "更新质量发现状态",
+      "status": "covered",
+      "scopes": [
+        "diagnostics:write"
+      ],
+      "input_sources": [
+        "WorkspaceInput"
+      ],
+      "tools": [
+        "update_finding_status"
+      ],
+      "http_routes": [
+        [
+          "PUT",
+          "/api/projects/{project_id}/findings/status"
+        ]
+      ]
+    },
+    {
+      "capability_id": "diagnostics.issue.write",
+      "module": "diagnosis_quality",
+      "summary": "提交修复或确认/丢弃修复草稿",
+      "status": "covered",
+      "scopes": [
+        "diagnostics:write"
+      ],
+      "input_sources": [
+        "WorkspaceInput"
+      ],
+      "tools": [
+        "confirm_issue_repair_draft",
+        "discard_issue_repair_draft",
+        "resolve_issue"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/projects/{project_id}/issue_repairs/resolve"
+        ],
+        [
+          "POST",
+          "/api/projects/{project_id}/issue_repair_drafts/{draft_id}/confirm"
+        ],
+        [
+          "POST",
+          "/api/projects/{project_id}/issue_repair_drafts/{draft_id}/discard"
+        ]
+      ]
+    },
+    {
+      "capability_id": "diagnostics.issue.generate",
+      "module": "diagnosis_quality",
+      "summary": "重生成修复草稿",
+      "status": "covered",
+      "scopes": [
+        "generation:invoke"
+      ],
+      "input_sources": [
+        "WorkspaceInput"
+      ],
+      "tools": [
+        "regenerate_issue_repair_draft"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/projects/{project_id}/issue_repair_drafts/{draft_id}/regenerate"
+        ]
+      ]
+    },
+    {
+      "capability_id": "diagnostics.next_suggestion.read",
+      "module": "diagnosis_quality",
+      "summary": "读取下一步建议与重诊断状态",
+      "status": "covered",
+      "scopes": [
+        "diagnostics:read"
+      ],
+      "input_sources": [],
+      "tools": [
+        "get_next_suggestion"
+      ],
+      "http_routes": [
+        [
+          "GET",
+          "/api/projects/{project_id}/next-suggestion"
+        ],
+        [
+          "GET",
+          "/api/projects/{project_id}/next-suggestion/rediagnose/status"
+        ]
+      ]
+    },
+    {
+      "capability_id": "diagnostics.next_suggestion.generate",
+      "module": "diagnosis_quality",
+      "summary": "触发重诊断",
+      "status": "covered",
+      "scopes": [
+        "generation:invoke"
+      ],
+      "input_sources": [
+        "WorkspaceInput"
+      ],
+      "tools": [
+        "rediagnose_next_suggestion"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/projects/{project_id}/next-suggestion/rediagnose"
+        ]
+      ]
+    },
+    {
+      "capability_id": "prototype.generate",
+      "module": "preview_convergence",
+      "summary": "生成原型预览",
+      "status": "covered",
+      "scopes": [
+        "generation:invoke"
+      ],
+      "input_sources": [
+        "WorkspaceInput"
+      ],
+      "tools": [
+        "generate_prototype_preview"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/projects/{project_id}/prototype-preview"
+        ]
+      ]
+    },
+    {
+      "capability_id": "prototype.read",
+      "module": "preview_convergence",
+      "summary": "读取最新原型预览",
+      "status": "covered",
+      "scopes": [
+        "requirements:read"
+      ],
+      "input_sources": [],
+      "tools": [
+        "get_prototype_preview"
+      ],
+      "http_routes": [
+        [
+          "GET",
+          "/api/projects/{project_id}/prototype-preview/latest"
+        ]
+      ]
+    },
+    {
+      "capability_id": "shadow.read",
+      "module": "preview_convergence",
+      "summary": "读取 Shadow 草稿",
+      "status": "covered",
+      "scopes": [
+        "requirements:read"
+      ],
+      "input_sources": [],
+      "tools": [
+        "get_shadow_draft"
+      ],
+      "http_routes": [
+        [
+          "GET",
+          "/api/projects/{project_id}/preview-shadow-drafts/active"
+        ],
+        [
+          "GET",
+          "/api/projects/{project_id}/preview-shadow-drafts/{draft_id}"
+        ]
+      ]
+    },
+    {
+      "capability_id": "shadow.generate",
+      "module": "preview_convergence",
+      "summary": "创建/重生成 Shadow 草稿",
+      "status": "covered",
+      "scopes": [
+        "generation:invoke"
+      ],
+      "input_sources": [
+        "WorkspaceInput"
+      ],
+      "tools": [
+        "generate_shadow_draft",
+        "regenerate_shadow_draft"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/projects/{project_id}/preview-shadow-drafts"
+        ],
+        [
+          "POST",
+          "/api/projects/{project_id}/preview-shadow-drafts/{draft_id}/regenerate"
+        ]
+      ]
+    },
+    {
+      "capability_id": "shadow.write",
+      "module": "preview_convergence",
+      "summary": "提交或删除 Shadow 草稿",
+      "status": "covered",
+      "scopes": [
+        "requirements:write"
+      ],
+      "input_sources": [
+        "WorkspaceInput"
+      ],
+      "tools": [
+        "commit_shadow_draft",
+        "discard_shadow_draft"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/projects/{project_id}/preview-shadow-drafts/{draft_id}/commit"
+        ],
+        [
+          "DELETE",
+          "/api/projects/{project_id}/preview-shadow-drafts/{draft_id}"
+        ]
+      ]
+    },
+    {
+      "capability_id": "export.read",
+      "module": "project_lifecycle",
+      "summary": "按工作区或 commit 导出 JSON/Markdown/SPL 语法",
+      "status": "covered",
+      "scopes": [
+        "exports:read"
+      ],
+      "input_sources": [
+        "WorkspaceInput",
+        "CommitInput"
+      ],
+      "tools": [
+        "export_project"
+      ],
+      "http_routes": [
+        [
+          "GET",
+          "/api/projects/{project_id}/export/json"
+        ],
+        [
+          "GET",
+          "/api/projects/{project_id}/export/markdown"
+        ],
+        [
+          "GET",
+          "/api/projects/{project_id}/export/spl/syntax"
+        ]
+      ]
+    },
+    {
+      "capability_id": "export.spl_semantic",
+      "module": "project_lifecycle",
+      "summary": "模型/技能辅助的 SPL 语义导出",
+      "status": "covered",
+      "scopes": [
+        "exports:read",
+        "generation:invoke"
+      ],
+      "input_sources": [
+        "WorkspaceInput",
+        "CommitInput"
+      ],
+      "tools": [
+        "export_spl_semantic"
+      ],
+      "http_routes": [
+        [
+          "GET",
+          "/api/projects/{project_id}/export/spl/semantic"
+        ]
+      ]
+    },
+    {
+      "capability_id": "generation.acceptance_criteria.inline",
+      "module": "requirements_core",
+      "summary": "结构化场景直接生成验收建议",
+      "status": "covered",
+      "scopes": [
+        "generation:invoke"
+      ],
+      "input_sources": [
+        "InlineInput"
+      ],
+      "tools": [
+        "generate_acceptance_criteria_inline"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/capabilities/generate/acceptance-criteria"
+        ]
+      ]
+    },
+    {
+      "capability_id": "export.inline",
+      "module": "project_lifecycle",
+      "summary": "直接导出调用方提供的结构化数据",
+      "status": "covered",
+      "scopes": [
+        "exports:read"
+      ],
+      "input_sources": [
+        "InlineInput"
+      ],
+      "tools": [
+        "inline_export_json"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/capabilities/export/json"
+        ]
+      ]
+    },
+    {
+      "capability_id": "compare.inline",
+      "module": "version_control",
+      "summary": "直接比较两份规范化需求状态",
+      "status": "covered",
+      "scopes": [
+        "capabilities:invoke"
+      ],
+      "input_sources": [
+        "InlineInput"
+      ],
+      "tools": [
+        "inline_semantic_compare"
+      ],
+      "http_routes": [
+        [
+          "POST",
+          "/api/capabilities/semantic-compare"
+        ]
+      ]
+    }
+  ]
+}

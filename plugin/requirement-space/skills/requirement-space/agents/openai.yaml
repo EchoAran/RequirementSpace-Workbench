@@ -1,0 +1,11 @@
+interface:
+  display_name: "Requirement Space"
+  short_description: "Clarify, structure, review, and version requirements with the shared workspace"
+  default_prompt: "Clarify the requirements in this conversation and organize them with Requirement Space."
+dependencies:
+  tools:
+    - type: "mcp"
+      value: "requirement-space"
+      description: "Requirement Space shared workspace tools for requirements, candidates, confirmations, versions, exports, and Web links."
+      transport: "streamable-http"
+      url: "__REQUIREMENT_SPACE_MCP_URL__"

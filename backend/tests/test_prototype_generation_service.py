@@ -104,10 +104,14 @@ async def test_skill_backed_prototype_generation(test_session_factory, seeded_pr
     )
     project_id, public_id = seeded_project
 
-    # Mock SkillBackedLLMJsonClient to return code payload
-    mock_code = {"HTML": "<h1>Skill</h1>", "CSS": "h1 {color: red;}", "Javascript": "alert(1);"}
+    # Mock SkillBackedLLMJsonClient to return project style spec first, then code payload
+    mock_style = {
+        "StyleGuide": "Clean clinical palette with #0f766e accent and 8px radius.",
+        "SharedCSS": ":root { --accent: #0f766e; }",
+    }
+    mock_code = {"HTML": "<h1>Skill</h1>", "CSS": "h1 {color: var(--accent);}", "Javascript": "alert(1);"}
     with patch.object(page_gen._llm_json_client, "ask_json", new_callable=AsyncMock) as mock_ask:
-        mock_ask.return_value = mock_code
+        mock_ask.side_effect = [mock_style, mock_code]
 
         response = await service.generate_preview(
             project_id=project_id,
@@ -118,12 +122,102 @@ async def test_skill_backed_prototype_generation(test_session_factory, seeded_pr
         assert response.status == "ready"
         assert response.source == "role_feature_pages"
         assert response.html == "<h1>Skill</h1>"
-        assert response.css == "h1 {color: red;}"
+        assert response.css == ":root { --accent: #0f766e; }\n\nh1 {color: var(--accent);}"
         assert response.javascript == "alert(1);"
+        assert mock_ask.await_count == 2
         assert all(
             call.kwargs["timeout_seconds"] == 300.0
             for call in mock_ask.await_args_list
         )
+
+
+@pytest.mark.asyncio
+async def test_skill_backed_multi_perspective_shares_style_and_isolates_scope():
+    page_gen = SkillBackedPrototypePageGenerator()
+    buyer = ActorNode(actorId=1, actorName="Buyer", actorDescription="Creates purchase orders")
+    approver = ActorNode(actorId=2, actorName="Approver", actorDescription="Reviews purchase orders")
+    create_feature = FeatureNode(
+        featureId=10,
+        featureName="Create Order",
+        featureDescription="Submit a new purchase request",
+        actorIds=[1],
+    )
+    approve_feature = FeatureNode(
+        featureId=11,
+        featureName="Approve Order",
+        featureDescription="Review and approve pending orders",
+        actorIds=[2],
+    )
+    targets = [
+        {
+            "page_id": "role-1-feature-10",
+            "actor": buyer,
+            "feature": create_feature,
+            "acceptance_criteria": {"Features": [{"Feature": "Create Order", "Scenarios": []}]},
+            "input": SimpleNamespace(
+                project_id=1,
+                project_name="Procurement Suite",
+                project_description="Internal procurement workbench",
+                user_requirements="Support order creation and manager approval.",
+                actor=buyer,
+                feature=create_feature,
+            ),
+        },
+        {
+            "page_id": "role-2-feature-11",
+            "actor": approver,
+            "feature": approve_feature,
+            "acceptance_criteria": {"Features": [{"Feature": "Approve Order", "Scenarios": []}]},
+            "input": SimpleNamespace(
+                project_id=1,
+                project_name="Procurement Suite",
+                project_description="Internal procurement workbench",
+                user_requirements="Support order creation and manager approval.",
+                actor=approver,
+                feature=approve_feature,
+            ),
+        },
+    ]
+    mock_style = {
+        "StyleGuide": "Enterprise slate & indigo visual system.",
+        "SharedCSS": ":root { --brand: #4f46e5; }",
+    }
+    captured_prompts: list[str] = []
+
+    async def fake_ask_json(prompt: str, **_kwargs):
+        captured_prompts.append(prompt)
+        if len(captured_prompts) == 1:
+            return mock_style
+        return {
+            "HTML": f"<main>page-{len(captured_prompts)}</main>",
+            "CSS": f".page-{len(captured_prompts)} {{ padding: 16px; }}",
+            "Javascript": "",
+        }
+
+    with patch.object(page_gen._llm_json_client, "ask_json", side_effect=fake_ask_json):
+        pages = await page_gen.generate_pages(targets)
+
+    assert len(pages) == 2
+    assert len(captured_prompts) == 3
+
+    style_prompt, buyer_prompt, approver_prompt = captured_prompts
+    assert "Create Order" in style_prompt and "Approve Order" in style_prompt
+    assert "Enterprise slate & indigo visual system." in buyer_prompt
+    assert "Enterprise slate & indigo visual system." in approver_prompt
+    assert ":root { --brand: #4f46e5; }" in buyer_prompt
+    assert ":root { --brand: #4f46e5; }" in approver_prompt
+
+    # Each page receives the other perspective as out-of-scope context without listing itself there
+    buyer_others_section = buyer_prompt.split("Other Perspectives & Pages")[1].split("Acceptance Criteria")[0]
+    approver_others_section = approver_prompt.split("Other Perspectives & Pages")[1].split("Acceptance Criteria")[0]
+    assert "Role: Approver | Feature: Approve Order" in buyer_others_section
+    assert "Role: Buyer | Feature: Create Order" not in buyer_others_section
+    assert "Role: Buyer | Feature: Create Order" in approver_others_section
+    assert "Role: Approver | Feature: Approve Order" not in approver_others_section
+
+    # SharedCSS is prepended into every generated page's CSS
+    for page in pages:
+        assert page["css"].startswith(":root { --brand: #4f46e5; }")
 
 
 @pytest.mark.asyncio

@@ -1,17 +1,29 @@
-User Requirement: [
+Target Scope & Background: [
 {User Requirement Replacement Flag}
 ]
 
-Acceptance Criteria: [
+Shared Project Design System (MUST FOLLOW): [
+{Design System Replacement Flag}
+]
+
+Other Perspectives & Pages (Handled Elsewhere - DO NOT DUPLICATE): [
+{Other Perspectives Replacement Flag}
+]
+
+Acceptance Criteria (MUST IMPLEMENT): [
 {Acceptance Criteria Replacement Flag}
 ]
 
 Instruction:
-1. You are a developer and are highly skilled at developing HTML, JS, and CSS codes.
-2. Please develop a software web application based on the User Requirement, including HTML, JS, and CSS codes.
-3. Please ensure that each scenario in the Acceptance Criteria is fully implemented.
-4. Use inline SVG icons and system fonts. Keep the application self-contained: do not load remote stylesheets, scripts, or fonts, and do not use CSS @import. Consider the visual effect and page layout.
-5. Be sure to include the CSS and JS codes in the HTML code. <link rel="stylesheet" href="style.css"> <script src="script.js"></script>
+1. You are a senior frontend engineer building ONE focused interactive prototype page for the specified Role and Feature.
+2. Follow the Shared Project Design System strictly: reuse its `:root` CSS variables, palette, typography, layout conventions, and shared base classes. Put ONLY page-specific incremental styles in `CSS` (do not duplicate `SharedCSS` rules).
+3. Implement every scenario in the Acceptance Criteria thoroughly with realistic, interactive UI states and clean JavaScript.
+4. Strict Scope & Size Control:
+   - Treat Project Background / User Requirements as domain context only; do NOT build a full multi-module application.
+   - Do NOT implement features, forms, workflows, or dashboards that belong to `Other Perspectives & Pages`. If cross-page navigation is shown, render only lightweight, non-expanded navigation labels or read-only context hints.
+   - Go directly to the target Role's workspace for this Feature. Avoid filler sections, marketing hero banners, login/registration shells (unless authentication is the target feature), or bloated boilerplate.
+5. Use inline SVG icons and system fonts. Keep the page self-contained: do not load remote stylesheets, scripts, or fonts, and do not use CSS `@import`.
+6. Include `<link rel="stylesheet" href="style.css">` and `<script src="script.js"></script>` in `HTML`.
 
 Constraints:
 Please must use the json format for the output Codes:

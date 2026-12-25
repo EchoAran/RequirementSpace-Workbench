@@ -66,7 +66,7 @@ class Gherkin2Code:
         os.environ.setdefault("https_proxy", proxy)
 
     def _load_prompts(self, config_path: str | None) -> dict[str, str]:
-        prompt_names = ["gherkin2code.txt"]
+        prompt_names = ["style_guide.txt", "gherkin2code.txt"]
         prompt_path = getattr(self.args, "prompt_path", None)
 
         if config_path and prompt_path:
@@ -117,9 +117,44 @@ class Gherkin2Code:
         except AttributeError:
             return response["choices"][0]["message"]["content"] or ""
 
-    def generate(self, user_requirement: str, acceptance_criteria: str) -> dict[str, str]:
+    def generate_style_guide(
+        self,
+        project_context: str,
+        perspective_pages: str,
+    ) -> dict[str, str]:
+        prompt = self._prompts["style_guide.txt"]
+        prompt = prompt.replace("{Project Context Replacement Flag}", project_context)
+        prompt = prompt.replace("{Perspective Pages Replacement Flag}", perspective_pages)
+
+        response = self._ask_chatgpt(prompt)
+        content = self._message_content(response)
+        try:
+            spec = json.loads(content)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"OpenAI response was not valid JSON: {content}") from exc
+
+        return {
+            "StyleGuide": str(spec.get("StyleGuide", "")),
+            "SharedCSS": str(spec.get("SharedCSS", "")),
+        }
+
+    def generate(
+        self,
+        user_requirement: str,
+        acceptance_criteria: str,
+        design_system: str = "",
+        other_perspectives: str = "",
+    ) -> dict[str, str]:
         prompt = self._prompts["gherkin2code.txt"]
         prompt = prompt.replace("{User Requirement Replacement Flag}", user_requirement)
+        prompt = prompt.replace(
+            "{Design System Replacement Flag}",
+            design_system or "Use a clean, consistent modern UI design system.",
+        )
+        prompt = prompt.replace(
+            "{Other Perspectives Replacement Flag}",
+            other_perspectives or "None.",
+        )
         prompt = prompt.replace(
             "{Acceptance Criteria Replacement Flag}",
             _json_or_text(acceptance_criteria),

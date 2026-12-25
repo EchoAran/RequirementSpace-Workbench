@@ -151,6 +151,10 @@ async def test_skill_generation_calls_real_generator_for_every_page():
 
     with patch.object(
         generator,
+        "_generate_style_guide",
+        new=AsyncMock(return_value={"StyleGuide": "Unified style", "SharedCSS": ":root {}"}),
+    ) as style_call, patch.object(
+        generator,
         "_generate_with_skill",
         new=AsyncMock(side_effect=generate_skill_page),
     ) as skill_call, patch(
@@ -160,6 +164,7 @@ async def test_skill_generation_calls_real_generator_for_every_page():
         pages = await generator.generate_pages(targets)
 
     assert len(pages) == 12
+    assert style_call.await_count == 1
     assert skill_call.await_count == 12
     assert peak_calls == 2
     assert all(page["source"] == "gherkin2code_skill" for page in pages)
@@ -189,6 +194,10 @@ async def test_skill_generation_failure_is_not_replaced_with_placeholder():
     }
 
     with patch.object(
+        generator,
+        "_generate_style_guide",
+        new=AsyncMock(return_value={"StyleGuide": "Unified style", "SharedCSS": ""}),
+    ), patch.object(
         generator,
         "_generate_with_skill",
         new=AsyncMock(side_effect=RuntimeError("real generation failed")),

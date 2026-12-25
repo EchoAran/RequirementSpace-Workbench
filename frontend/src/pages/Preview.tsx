@@ -1565,49 +1565,54 @@ export function Preview() {
 
       {/* Fullscreen Interactive Prototype Modal */}
       {isFullscreenPreview && typeof document !== 'undefined' && createPortal(
-        <div className="fixed inset-0 z-[100] bg-slate-950/95 backdrop-blur-md flex flex-col animate-in fade-in duration-200">
+        <div className="fixed inset-0 z-[100] bg-slate-50 text-slate-900 flex flex-col animate-in fade-in duration-200">
           {/* Fullscreen Top Control Bar */}
-          <div className="h-14 px-6 bg-slate-900 border-b border-slate-800 flex items-center justify-between shrink-0">
-            <div className="flex items-center gap-4">
-              <div className="flex items-center gap-2">
-                <MonitorPlay className="w-5 h-5 text-teal-400" />
-                <span className="text-sm font-black text-white tracking-tight">
+          <div className="h-16 px-6 bg-white/95 backdrop-blur-md border-b border-slate-200/80 shadow-2xs flex items-center justify-between gap-4 shrink-0">
+            <div className="flex items-center gap-4 min-w-0">
+              <div className="flex items-center gap-2.5 shrink-0">
+                <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-teal-50 text-teal-600 border border-teal-100">
+                  <MonitorPlay className="w-4 h-4" />
+                </div>
+                <span className="text-sm font-black text-slate-900 tracking-tight">
                   {t('preview.full.fullscreenPreview')}
                 </span>
               </div>
 
               {/* Role Page Selectors in Fullscreen */}
               {rolePrototypePages.length > 0 && (
-                <div className="hidden md:flex items-center gap-1.5 overflow-x-auto max-w-xl">
-                  {rolePrototypePages.map((page) => (
-                    <button
-                      key={page.pageId}
-                      type="button"
-                      onClick={() => setActivePrototypePageId(page.pageId)}
-                      className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                        activePrototypePage?.pageId === page.pageId
-                          ? 'bg-teal-500/20 text-teal-300 border border-teal-500/40'
-                          : 'bg-slate-800 text-slate-400 hover:text-slate-200 border border-slate-700/50'
-                      }`}
-                    >
-                      {page.featureName}
-                    </button>
-                  ))}
-                </div>
+                <>
+                  <div className="hidden md:block h-4 w-[1px] bg-slate-200 shrink-0" />
+                  <div className="hidden md:flex items-center gap-1.5 overflow-x-auto max-w-xl">
+                    {rolePrototypePages.map((page) => (
+                      <button
+                        key={page.pageId}
+                        type="button"
+                        onClick={() => setActivePrototypePageId(page.pageId)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer shrink-0 ${
+                          activePrototypePage?.pageId === page.pageId
+                            ? 'bg-teal-50 text-teal-700 border-teal-200 shadow-2xs'
+                            : 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100 hover:text-slate-700'
+                        }`}
+                      >
+                        {page.featureName}
+                      </button>
+                    ))}
+                  </div>
+                </>
               )}
             </div>
 
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-3 shrink-0">
               {/* Device Viewport Switcher */}
-              <div className="flex items-center bg-slate-800 p-0.5 rounded-xl border border-slate-700" role="group" aria-label={t('preview.full.viewportPresets')}>
+              <div className="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200/80" role="group" aria-label={t('preview.full.viewportPresets')}>
                 <button
                   type="button"
                   onClick={() => setDeviceViewport('desktop')}
                   aria-pressed={deviceViewport === 'desktop'}
-                  className={`h-9 px-2.5 rounded-lg text-xs font-bold transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+                  className={`h-8 px-2.5 rounded-lg text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1.5 ${
                     deviceViewport === 'desktop'
-                      ? 'bg-slate-700 text-white shadow-2xs'
-                      : 'text-slate-400 hover:text-slate-200'
+                      ? 'bg-white text-indigo-600 shadow-2xs'
+                      : 'text-slate-500 hover:text-slate-800'
                   }`}
                   title={t('preview.full.desktopView')}
                 >
@@ -1618,10 +1623,10 @@ export function Preview() {
                   type="button"
                   onClick={() => setDeviceViewport('tablet')}
                   aria-pressed={deviceViewport === 'tablet'}
-                  className={`h-9 px-2.5 rounded-lg text-xs font-bold transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+                  className={`h-8 px-2.5 rounded-lg text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1.5 ${
                     deviceViewport === 'tablet'
-                      ? 'bg-slate-700 text-white shadow-2xs'
-                      : 'text-slate-400 hover:text-slate-200'
+                      ? 'bg-white text-indigo-600 shadow-2xs'
+                      : 'text-slate-500 hover:text-slate-800'
                   }`}
                   title={t('preview.full.tabletView')}
                 >
@@ -1632,10 +1637,10 @@ export function Preview() {
                   type="button"
                   onClick={() => setDeviceViewport('mobile')}
                   aria-pressed={deviceViewport === 'mobile'}
-                  className={`h-9 px-2.5 rounded-lg text-xs font-bold transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+                  className={`h-8 px-2.5 rounded-lg text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1.5 ${
                     deviceViewport === 'mobile'
-                      ? 'bg-slate-700 text-white shadow-2xs'
-                      : 'text-slate-400 hover:text-slate-200'
+                      ? 'bg-white text-indigo-600 shadow-2xs'
+                      : 'text-slate-500 hover:text-slate-800'
                   }`}
                   title={t('preview.full.mobileView')}
                 >
@@ -1648,7 +1653,7 @@ export function Preview() {
               <button
                 type="button"
                 onClick={() => setIsFullscreenPreview(false)}
-                className="px-3.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-white rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5 border border-slate-700 cursor-pointer"
+                className="h-10 px-3.5 bg-white hover:bg-slate-50 text-slate-700 hover:text-slate-900 rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5 border border-slate-200 shadow-2xs cursor-pointer"
               >
                 <X className="w-4 h-4" />
                 <span>{t('preview.full.exitFullscreen')}</span>
@@ -1657,19 +1662,21 @@ export function Preview() {
           </div>
 
           {/* Fullscreen Iframe Viewport */}
-          <div className="flex-1 min-h-0 bg-slate-900/60 p-4 sm:p-6 flex items-center justify-center overflow-hidden">
+          <div className="flex-1 min-h-0 bg-slate-100/70 p-4 sm:p-6 flex items-center justify-center overflow-hidden">
             {activeRole && prototype?.pages?.length && rolePrototypePages.length === 0 ? (
-              <div className="w-full max-w-md rounded-xl border border-slate-700 bg-slate-900 p-8 text-center text-sm font-bold text-slate-300">
+              <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm font-bold text-slate-500 shadow-sm">
                 {t('preview.full.noGeneratedRolePreview')}
               </div>
             ) : (
-              <ScaledPrototypeFrame
-                frameKey={`fullscreen-${activePrototypePage?.pageId || prototype?.shadowDraftId || prototype?.prototypeId}`}
-                title={`${activeRole?.actorName || spaceToUse?.projectName || 'Project'} full prototype`}
-                srcDoc={prototypeSrcDoc}
-                viewport={deviceViewport}
-                showScale
-              />
+              <div className="h-full w-full rounded-2xl border border-slate-200/90 bg-white shadow-sm overflow-hidden">
+                <ScaledPrototypeFrame
+                  frameKey={`fullscreen-${activePrototypePage?.pageId || prototype?.shadowDraftId || prototype?.prototypeId}`}
+                  title={`${activeRole?.actorName || spaceToUse?.projectName || 'Project'} full prototype`}
+                  srcDoc={prototypeSrcDoc}
+                  viewport={deviceViewport}
+                  showScale
+                />
+              </div>
             )}
           </div>
         </div>,
@@ -1756,7 +1763,7 @@ function ScaledPrototypeFrame({
         />
       </div>
       {showScale && (
-        <span className="pointer-events-none absolute bottom-2 right-2 rounded-md bg-slate-950/75 px-2 py-1 text-[10px] font-bold text-slate-200">
+        <span className="pointer-events-none absolute bottom-2 right-2 rounded-lg border border-slate-200/80 bg-white/90 backdrop-blur-sm px-2.5 py-1 text-[10px] font-bold text-slate-600 shadow-2xs">
           {t('preview.full.fitScale', { scale: Math.round(scale * 100) })}
         </span>
       )}

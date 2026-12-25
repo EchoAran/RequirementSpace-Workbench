@@ -232,7 +232,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         errors="401/422/403；名称/意图非法",
         transaction_owner="ProjectProvisionService + ApplicationExecutor",
         web_entry="ProjectOnboarding",
-        evidence="backend/tests/a03/test_provisioning.py",
+        evidence="backend/tests/project_lifecycle/test_provisioning.py",
     ),
     _cap(
         "project.creation_draft.generate",
@@ -251,7 +251,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         transaction_owner="creation 服务/路由",
         optional_combinations="生成→确认建项",
         web_entry="ProjectOnboarding",
-        evidence="backend/tests/a03/test_creation_candidates.py",
+        evidence="backend/tests/project_lifecycle/test_creation_candidates.py",
         input_sources=("InlineInput",),
     ),
     _cap(
@@ -267,7 +267,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         errors="401/404/409",
         transaction_owner="ApplicationExecutor",
         web_entry="ProjectOnboarding",
-        evidence="backend/tests/a03/test_creation_candidates.py",
+        evidence="backend/tests/project_lifecycle/test_creation_candidates.py",
         input_sources=("InlineInput",),
     ),
     _cap(
@@ -283,7 +283,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         errors="401/404",
         transaction_owner="creation 服务",
         web_entry="ProjectOnboarding",
-        evidence="backend/tests/a03/test_creation_candidates.py",
+        evidence="backend/tests/project_lifecycle/test_creation_candidates.py",
         input_sources=("InlineInput",),
     ),
     _cap(
@@ -319,7 +319,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         errors="401/404",
         transaction_owner="无（只读）",
         web_entry="ProjectOnboarding",
-        evidence="backend/tests/a03/test_creation_candidates.py",
+        evidence="backend/tests/project_lifecycle/test_creation_candidates.py",
     ),
     _cap(
         "project.creation_choice.decide",
@@ -338,7 +338,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         errors="401/404/409",
         transaction_owner="creation_choice 服务（服务自持事务）",
         web_entry="ProjectOnboarding",
-        evidence="backend/tests/a03/test_creation_candidates.py",
+        evidence="backend/tests/project_lifecycle/test_creation_candidates.py",
         input_sources=("InlineInput",),
     ),
     _cap(
@@ -357,7 +357,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         errors="401/422/502",
         transaction_owner="interview 服务",
         web_entry="ProjectInterviewDialog",
-        evidence="backend/tests/a03/test_provisioning.py",
+        evidence="backend/tests/project_lifecycle/test_provisioning.py",
         input_sources=("InlineInput",),
     ),
     # --------------------------------------------------------------- projects
@@ -535,7 +535,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         errors="401/403/404/409/428",
         transaction_owner="请求边界",
         web_entry="Overview",
-        evidence="backend/tests/a04/test_review_blockers.py",
+        evidence="backend/tests/generation_and_candidates/test_review_blockers.py",
     ),
     _cap(
         "project.requirements_text.refine",
@@ -623,7 +623,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         transaction_owner="无（只读）",
         optional_combinations="读取后编辑/比较/导出",
         web_entry="工作区全页",
-        evidence="backend/tests/a07/test_a07_sync_jobs.py",
+        evidence="backend/tests/jobs/test_sync_jobs.py",
     ),
     # -------------------------------------------------- requirements entities
     _cap(
@@ -661,7 +661,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         transaction_owner="请求边界（路由提交）",
         optional_combinations="先读取再编辑；提交；候选采纳",
         web_entry="WhatToDo",
-        evidence="backend/tests/a04/test_review_blockers.py",
+        evidence="backend/tests/generation_and_candidates/test_review_blockers.py",
     ),
     _cap(
         "requirement.feature.read",
@@ -699,7 +699,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         transaction_owner="请求边界",
         optional_combinations="生成草稿确认；候选采纳",
         web_entry="WhatToDo",
-        evidence="backend/tests/a04/test_review_blockers.py",
+        evidence="backend/tests/generation_and_candidates/test_review_blockers.py",
     ),
     _cap(
         "requirement.scenario.write",
@@ -727,7 +727,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         errors="401/403/404/409/428",
         transaction_owner="请求边界",
         web_entry="WhatToDo",
-        evidence="backend/tests/a04/test_reorder_accept_http.py",
+        evidence="backend/tests/generation_and_candidates/test_reorder_accept_http.py",
     ),
     _cap(
         "requirement.business_object.write",
@@ -770,7 +770,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         errors="401/404",
         transaction_owner="无（只读）",
         web_entry="HowItWorks",
-        evidence="backend/tests/a07/test_a07_sync_jobs.py",
+        evidence="backend/tests/jobs/test_sync_jobs.py",
     ),
     _cap(
         "requirement.flow.write",
@@ -817,7 +817,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         errors="401/403/404/422/502",
         transaction_owner="flow refinement 路由",
         web_entry="HowItWorks",
-        evidence="backend/tests/a04/test_independent_generate_analyze.py",
+        evidence="backend/tests/generation_and_candidates/test_independent_generate_analyze.py",
     ),
     _cap(
         "requirement.rule.read",
@@ -877,7 +877,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         errors="401/403/404/409/428",
         transaction_owner="请求边界",
         web_entry="ScopeAndDelivery",
-        evidence="backend/tests/a04/test_scope_confirm_http.py",
+        evidence="backend/tests/generation_and_candidates/test_scope_confirm_http.py",
     ),
     _cap(
         "requirement.node_status.write",
@@ -896,7 +896,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         transaction_owner="请求边界",
         optional_combinations="可直接确认；也可先由任务指派",
         web_entry="右面板确认区",
-        evidence="backend/tests/a05/test_a05_workflows.py",
+        evidence="backend/tests/confirmation/test_workflows.py",
     ),
     # ---------------------------------------------------- generation drafts
     _cap(
@@ -930,7 +930,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         transaction_owner="各生成服务（含显式阶段提交）",
         optional_combinations="生成→确认→候选/事实",
         web_entry="What/How 卡片",
-        evidence="backend/tests/a04/test_generation_semantics.py",
+        evidence="backend/tests/generation_and_candidates/test_generation_semantics.py",
     ),
     _cap(
         "generation.draft.confirm",
@@ -952,7 +952,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         errors="401/403/404/409/428",
         transaction_owner="各生成服务/请求边界",
         web_entry="What/How 卡片",
-        evidence="backend/tests/a04/test_generation_confirm_http.py",
+        evidence="backend/tests/generation_and_candidates/test_generation_confirm_http.py",
     ),
     _cap(
         "generation.draft.discard",
@@ -974,7 +974,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         errors="401/403/404",
         transaction_owner="生成服务",
         web_entry="What/How 卡片",
-        evidence="backend/tests/a04/test_generation_draft_persistence.py",
+        evidence="backend/tests/generation_and_candidates/test_generation_draft_persistence.py",
     ),
     _cap(
         "perception.draft.generate",
@@ -996,7 +996,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         errors="401/403/404/422/502",
         transaction_owner="perception job executor",
         web_entry="What/How 空态",
-        evidence="backend/tests/a07/test_a07_sync_jobs.py",
+        evidence="backend/tests/jobs/test_sync_jobs.py",
     ),
     _cap(
         "perception.draft.confirm",
@@ -1011,7 +1011,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         errors="401/403/404/409/428",
         transaction_owner="请求边界",
         web_entry="What/How 空态",
-        evidence="backend/tests/a07/test_a07_sync_jobs.py",
+        evidence="backend/tests/jobs/test_sync_jobs.py",
     ),
     _cap(
         "perception.draft.discard",
@@ -1026,7 +1026,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         errors="401/403/404",
         transaction_owner="perception 服务",
         web_entry="What/How 空态",
-        evidence="backend/tests/a07/test_a07_sync_jobs.py",
+        evidence="backend/tests/jobs/test_sync_jobs.py",
     ),
     # ------------------------------------------------------- AI interaction
     _cap(
@@ -1137,7 +1137,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         errors="401/403/404",
         transaction_owner="无（只读）",
         web_entry="候选比较面板",
-        evidence="backend/tests/a04/test_operations_candidate.py",
+        evidence="backend/tests/generation_and_candidates/test_operations_candidate.py",
     ),
     _cap(
         "candidate.decide",
@@ -1157,7 +1157,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         errors="401/403/404/409/428",
         transaction_owner="请求边界（共享执行链）",
         web_entry="候选比较面板",
-        evidence="backend/tests/a04/test_operations_chain.py",
+        evidence="backend/tests/generation_and_candidates/test_operations_chain.py",
     ),
     # --------------------------------------------------------- collaboration
     _cap(
@@ -1177,7 +1177,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         errors="401/404",
         transaction_owner="无（只读）",
         web_entry="ConfirmationWorkspace",
-        evidence="backend/tests/a05/test_a05_workflows.py",
+        evidence="backend/tests/confirmation/test_workflows.py",
     ),
     _cap(
         "collaboration.task.write",
@@ -1198,7 +1198,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         transaction_owner="任务路由/服务",
         optional_combinations="指派确认；与直接确认并存",
         web_entry="ConfirmationWorkspace",
-        evidence="backend/tests/a05/test_a05_workflows.py",
+        evidence="backend/tests/confirmation/test_workflows.py",
     ),
     _cap(
         "collaboration.me.tasks",
@@ -1214,7 +1214,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         errors="401；selected-project 连接 403",
         transaction_owner="无（只读）",
         web_entry="TopBar 我的任务",
-        evidence="backend/tests/a05/test_a05_workflows.py",
+        evidence="backend/tests/confirmation/test_workflows.py",
     ),
     _cap(
         "collaboration.notifications.read",
@@ -1267,7 +1267,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         errors="401/404",
         transaction_owner="无（只读）",
         web_entry="VersionControlBar",
-        evidence="backend/tests/a06/test_a06_acceptance.py",
+        evidence="backend/tests/collaboration/test_acceptance.py",
     ),
     _cap(
         "version.branch.write",
@@ -1293,7 +1293,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         errors="401/403/404/409",
         transaction_owner="branch_service 服务自持事务",
         web_entry="CreateBranchDialog/TransferBranchDialog",
-        evidence="backend/tests/a03/test_responsibility_and_independence.py",
+        evidence="backend/tests/project_lifecycle/test_responsibility_and_independence.py",
     ),
     _cap(
         "version.commit.read",
@@ -1336,7 +1336,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         transaction_owner="请求边界（commit_service）",
         optional_combinations="先应用变化再提交；恢复后提交",
         web_entry="CommitDialog/RevertCommitDialog",
-        evidence="backend/tests/a06/test_a06_acceptance.py",
+        evidence="backend/tests/collaboration/test_acceptance.py",
     ),
     _cap(
         "version.mr.read",
@@ -1357,7 +1357,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         errors="401/404/409/422",
         transaction_owner="无（只读）",
         web_entry="Repository",
-        evidence="backend/tests/a06/test_a06_acceptance.py",
+        evidence="backend/tests/collaboration/test_acceptance.py",
     ),
     _cap(
         "version.mr.write",
@@ -1387,7 +1387,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         transaction_owner="请求边界（merge_service）",
         optional_combinations="提交→MR→审核→合入",
         web_entry="MergeRequestView",
-        evidence="backend/tests/a06/test_a06_acceptance.py",
+        evidence="backend/tests/collaboration/test_acceptance.py",
     ),
     _cap(
         "version.policy.read",
@@ -1403,7 +1403,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         errors="401/404",
         transaction_owner="无（只读）",
         web_entry="ProjectConfiguration",
-        evidence="backend/tests/a06/test_a06_acceptance.py",
+        evidence="backend/tests/collaboration/test_acceptance.py",
     ),
     _cap(
         "version.policy.write",
@@ -1419,7 +1419,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         errors="401/403/404/409/422",
         transaction_owner="请求边界",
         web_entry="ProjectConfiguration",
-        evidence="backend/tests/a06/test_a06_acceptance.py",
+        evidence="backend/tests/collaboration/test_acceptance.py",
     ),
     # -------------------------------------------------------------- knowledge
     _cap(
@@ -1621,7 +1621,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         transaction_owner="请求占位 + 后台分阶段提交",
         optional_combinations="原型→Shadow",
         web_entry="Preview",
-        evidence="backend/tests/a07/test_a07_sync_jobs.py",
+        evidence="backend/tests/jobs/test_sync_jobs.py",
     ),
     _cap(
         "prototype.read",
@@ -1637,7 +1637,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         errors="401/404",
         transaction_owner="无（只读）",
         web_entry="Preview",
-        evidence="backend/tests/a07/test_a07_sync_jobs.py",
+        evidence="backend/tests/jobs/test_sync_jobs.py",
     ),
     _cap(
         "shadow.read",
@@ -1674,7 +1674,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         errors="401/403/404/422/502",
         transaction_owner="shadow 服务/请求边界",
         web_entry="Preview",
-        evidence="backend/tests/a07/test_a07_sync_jobs.py",
+        evidence="backend/tests/jobs/test_sync_jobs.py",
     ),
     _cap(
         "shadow.write",
@@ -1692,7 +1692,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         errors="401/403/404/409/428",
         transaction_owner="请求边界",
         web_entry="Preview",
-        evidence="backend/tests/a07/test_a07_sync_jobs.py",
+        evidence="backend/tests/jobs/test_sync_jobs.py",
     ),
     # --------------------------------------------------------------- exports
     _cap(
@@ -1714,7 +1714,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         transaction_owner="无（只读）",
         optional_combinations="先保存 commit 再导出",
         web_entry="Repository 导出",
-        evidence="backend/tests/a08/test_a08_zero_project_flow.py",
+        evidence="backend/tests/oauth_delegation/test_zero_project_flow.py",
     ),
     _cap(
         "export.spl_semantic",
@@ -1746,7 +1746,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         errors="401/409 llm_config_required/422 缺字段/502 生成结果非法",
         transaction_owner="无业务事务（模型调用后只读返回）",
         web_entry="—",
-        evidence="backend/tests/a08/test_a08_inline_generation.py",
+        evidence="backend/tests/oauth_delegation/test_inline_generation.py",
         application_entry="backend.api.modules.requirements_core.public.generate_inline_acceptance_criteria",
     ),
     _cap(
@@ -1763,7 +1763,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         errors="401/422 inline_input_required",
         transaction_owner="无（只读）",
         web_entry="—",
-        evidence="backend/tests/a07/test_a07_sync_jobs.py",
+        evidence="backend/tests/jobs/test_sync_jobs.py",
     ),
     _cap(
         "compare.inline",
@@ -1779,7 +1779,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         errors="401/422 side/path",
         transaction_owner="无（只读）",
         web_entry="CompareSelector",
-        evidence="backend/tests/a07/test_a07_sync_jobs.py",
+        evidence="backend/tests/jobs/test_sync_jobs.py",
     ),
 )
 

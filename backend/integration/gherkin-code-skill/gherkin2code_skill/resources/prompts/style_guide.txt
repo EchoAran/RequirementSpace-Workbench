@@ -1,0 +1,23 @@
+Project Context: [
+{Project Context Replacement Flag}
+]
+
+Pages To Be Generated: [
+{Perspective Pages Replacement Flag}
+]
+
+Instruction:
+1. You are a principal UI/UX architect defining a unified design system for a multi-page interactive prototype.
+2. Based on the Project Context and domain, define a cohesive, modern visual style specification that all pages in this project will strictly follow.
+3. Produce:
+   - `StyleGuide`: A concise specification covering color palette, typography, spacing scale, border radius, elevation, layout shell (e.g. header/sidebar/content width), and component conventions (buttons, forms, cards, tables, badges, empty states).
+   - `SharedCSS`: A clean, self-contained base stylesheet with `:root` CSS custom properties, box-sizing/body resets, typography defaults, layout helpers, and reusable base classes for common UI primitives.
+4. Use system fonts only. Do NOT use external stylesheets, remote scripts, remote fonts, or CSS `@import`.
+5. Keep `SharedCSS` concise and reusable across all listed pages; do NOT include page-specific content or bloated rules.
+
+Constraints:
+Output MUST be valid JSON with the exact keys:
+{
+  "StyleGuide": "...",
+  "SharedCSS": "..."
+}

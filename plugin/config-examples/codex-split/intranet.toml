@@ -1,0 +1,9 @@
+# Codex Desktop 26.1215.5372.0 / CLI 0.179.0-alpha.5.1
+# 插件与 MCP 连接分离：内网部署示例。把示例主机替换为内网可达的实际 HTTPS 地址。
+# 合并到实际 Codex config.toml 前先备份；不要覆盖其他配置。
+
+[plugins."requirement-space@requirement-space-local".mcp_servers.requirement-space]
+enabled = false
+
+[mcp_servers.requirement-space]
+url = "https://requirement-space.intranet.example/mcp/"

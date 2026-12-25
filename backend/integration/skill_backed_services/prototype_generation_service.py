@@ -28,16 +28,43 @@ class SkillBackedPrototypePageGenerator(PrototypePageGeneratorPort):
         self,
         targets: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
-        return await self._generate_skill_pages_concurrently(targets)
+        style_spec = await self._generate_style_guide(targets)
+        return await self._generate_skill_pages_concurrently(targets, style_spec)
 
     def preview_source(self) -> str:
         return "role_feature_pages"
 
+    async def _generate_style_guide(
+        self,
+        targets: list[dict[str, Any]],
+    ) -> dict[str, str]:
+        project_context = self._project_context_for_targets(targets)
+        perspective_pages = self._perspective_pages_summary(targets)
+        prompt = render_prompt(
+            self._skill_generator._prompts["style_guide.txt"],
+            {
+                "{Project Context Replacement Flag}": project_context,
+                "{Perspective Pages Replacement Flag}": perspective_pages,
+            },
+        )
+        spec = await self._llm_json_client.ask_json(
+            prompt,
+            protected_inputs=collect_protected_texts(
+                project_context,
+                perspective_pages,
+            ),
+            timeout_seconds=300.0,
+        )
+        return self._validate_style_payload(spec)
+
     async def _generate_skill_pages_concurrently(
         self,
         targets: list[dict[str, Any]],
+        style_spec: dict[str, str],
     ) -> list[dict[str, Any]]:
         semaphore = asyncio.Semaphore(self._max_concurrency)
+        design_system = self._format_design_system(style_spec)
+        shared_css = style_spec["SharedCSS"].strip()
 
         async def generate_one(target: dict[str, Any]) -> dict[str, Any]:
             async with semaphore:
@@ -45,6 +72,11 @@ class SkillBackedPrototypePageGenerator(PrototypePageGeneratorPort):
                     code = await self._generate_with_skill(
                         user_requirement=self._requirement_payload_for_target(target),
                         acceptance_criteria=target["acceptance_criteria"],
+                        design_system=design_system,
+                        other_perspectives=self._other_perspectives_payload(
+                            target,
+                            targets,
+                        ),
                     )
                 except Exception as error:
                     input_data = target["input"]
@@ -54,9 +86,10 @@ class SkillBackedPrototypePageGenerator(PrototypePageGeneratorPort):
                         f"role={input_data.actor.actorName}, "
                         f"feature={input_data.feature.featureName}: {error}"
                     ) from error
+                merged_code = self._merge_shared_css(code, shared_css)
                 return PrototypeGenerationService._page_payload(
                     target=target,
-                    code=code,
+                    code=merged_code,
                     source="gherkin2code_skill",
                 )
 
@@ -73,11 +106,15 @@ class SkillBackedPrototypePageGenerator(PrototypePageGeneratorPort):
         self,
         user_requirement: str,
         acceptance_criteria: dict[str, Any],
+        design_system: str = "",
+        other_perspectives: str = "",
     ) -> dict[str, str]:
         prompt = render_prompt(
             self._skill_generator._prompts["gherkin2code.txt"],
             {
                 "{User Requirement Replacement Flag}": user_requirement,
+                "{Design System Replacement Flag}": design_system,
+                "{Other Perspectives Replacement Flag}": other_perspectives,
                 "{Acceptance Criteria Replacement Flag}": json.dumps(
                     acceptance_criteria,
                     ensure_ascii=False,
@@ -89,11 +126,100 @@ class SkillBackedPrototypePageGenerator(PrototypePageGeneratorPort):
             prompt,
             protected_inputs=collect_protected_texts(
                 user_requirement,
+                design_system,
+                other_perspectives,
                 acceptance_criteria,
             ),
             timeout_seconds=300.0,
         )
         return self._validate_code_payload(code)
+
+    @staticmethod
+    def _validate_style_payload(spec: dict[str, Any]) -> dict[str, str]:
+        style_guide = str(spec.get("StyleGuide", ""))
+        shared_css = str(spec.get("SharedCSS", ""))
+        if not isinstance(spec.get("StyleGuide"), str) or not style_guide.strip():
+            raise ValueError("invalid_style_guide_payload")
+        if not isinstance(spec.get("SharedCSS"), str):
+            raise ValueError("invalid_style_guide_payload")
+        return {
+            "StyleGuide": style_guide,
+            "SharedCSS": shared_css,
+        }
+
+    @staticmethod
+    def _merge_shared_css(
+        code: dict[str, str],
+        shared_css: str,
+    ) -> dict[str, str]:
+        page_css = code.get("CSS", "").strip()
+        if shared_css and page_css:
+            merged_css = f"{shared_css}\n\n{page_css}"
+        else:
+            merged_css = shared_css or page_css
+        return {
+            **code,
+            "CSS": merged_css,
+        }
+
+    @staticmethod
+    def _format_design_system(style_spec: dict[str, str]) -> str:
+        sections = [f"Style Guide:\n{style_spec['StyleGuide'].strip()}"]
+        if style_spec["SharedCSS"].strip():
+            sections.append(
+                "Shared CSS (already prepended to style.css; reuse its tokens and classes without duplicating):\n"
+                f"{style_spec['SharedCSS'].strip()}"
+            )
+        return "\n\n".join(sections)
+
+    @staticmethod
+    def _project_context_for_targets(targets: list[dict[str, Any]]) -> str:
+        first_input = targets[0]["input"]
+        return "\n".join(
+            part
+            for part in [
+                f"Project: {first_input.project_name}",
+                f"Description: {first_input.project_description}",
+                f"Domain Requirements: {first_input.user_requirements}",
+            ]
+            if part.strip()
+        )
+
+    @staticmethod
+    def _perspective_pages_summary(targets: list[dict[str, Any]]) -> str:
+        lines = []
+        for target in targets:
+            input_data = target["input"]
+            feature_desc = input_data.feature.featureDescription
+            desc_suffix = f" - {feature_desc}" if feature_desc else ""
+            lines.append(
+                f"- Role: {input_data.actor.actorName} | "
+                f"Feature: {input_data.feature.featureName}{desc_suffix}"
+            )
+        return "\n".join(lines)
+
+    @staticmethod
+    def _other_perspectives_payload(
+        target: dict[str, Any],
+        targets: list[dict[str, Any]],
+    ) -> str:
+        others = [
+            other
+            for other in targets
+            if other["page_id"] != target["page_id"]
+        ]
+        if not others:
+            return "None (this is the only page in the project)."
+        lines = []
+        for other in others:
+            input_data = other["input"]
+            feature_desc = input_data.feature.featureDescription
+            desc_suffix = f" - {feature_desc}" if feature_desc else ""
+            lines.append(
+                f"- Role: {input_data.actor.actorName} | "
+                f"Feature: {input_data.feature.featureName}{desc_suffix}"
+            )
+        return "\n".join(lines)
 
     @staticmethod
     def _validate_code_payload(code: dict[str, Any]) -> dict[str, str]:
@@ -126,11 +252,11 @@ class SkillBackedPrototypePageGenerator(PrototypePageGeneratorPort):
         return "\n".join(
             part
             for part in [
+                f"Target Role: {input_data.actor.actorName} - {input_data.actor.actorDescription}",
+                f"Target Feature: {input_data.feature.featureName} - {input_data.feature.featureDescription}",
                 f"Project: {input_data.project_name}",
-                f"Description: {input_data.project_description}",
-                f"User Requirements: {input_data.user_requirements}",
-                f"Role: {input_data.actor.actorName} - {input_data.actor.actorDescription}",
-                f"Feature: {input_data.feature.featureName} - {input_data.feature.featureDescription}",
+                f"Project Description: {input_data.project_description}",
+                f"Domain Background (context only, do not implement unrelated modules): {input_data.user_requirements}",
             ]
             if part.strip()
         )

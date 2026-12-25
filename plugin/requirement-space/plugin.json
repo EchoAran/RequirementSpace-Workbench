@@ -1,0 +1,44 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "requirement-space",
+  "version": "0.1.5",
+  "description": "Clarify, structure, compare, review, version, and export software requirements with the shared Requirement Space workspace. Bundles the requirement-space skill and a remote MCP connection to the Requirement Space backend; projects, permissions, transactions, audit, and versions stay on the backend.",
+  "author": {
+    "name": "Requirement Space"
+  },
+  "keywords": [
+    "requirements",
+    "requirement-clarification",
+    "software-requirements",
+    "product-specification",
+    "codex",
+    "mcp"
+  ],
+  "skills": "./skills/",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Requirement Space",
+        "shortDescription": "Clarify and structure requirements with the shared Requirement Space workspace",
+        "longDescription": "Use Requirement Space to turn an ambiguous request into structured actors, features, scenarios, acceptance criteria, business objects, rules, and flows; compare or review candidates; confirm assumptions; and prepare requirement versions, merge reviews, and exports. The skill composes the backend's independent capabilities instead of forcing a single pipeline. Projects, branches, permissions, confirmations, receipts, and history remain authoritative on the Requirement Space backend.",
+        "developerName": "Requirement Space",
+        "category": "Productivity",
+        "capabilities": [
+          "Clarify and structure requirements",
+          "Compare requirement states and candidates",
+          "Read and edit requirement workspaces",
+          "Confirm assumptions and assign reviewers",
+          "Commit, review, and merge requirement versions",
+          "Export requirements and open canonical Web views"
+        ],
+        "composerIcon": "./assets/requirement-space.svg",
+        "logo": "./assets/requirement-space.svg",
+        "defaultPrompt": [
+          "Clarify these requirements and structure them with Requirement Space.",
+          "Review the open requirement candidates or gaps for this project.",
+          "Read the current requirement workspace and update it according to my request."
+        ]
+      }
+    }
+  }
+}

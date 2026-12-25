@@ -89,7 +89,10 @@ Thumbs.db
 
 # Local runtime storage
 storage/
-plugin/
+
+# Plugin build outputs and verification artifacts (track plugin source, configs, and scripts)
+plugin/dist/
+plugin/verification/
 
 # 个人开发或测试文档，ignore掉，避免上传到远程仓库
 docs/

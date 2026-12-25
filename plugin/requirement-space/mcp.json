@@ -1,0 +1,9 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "requirement-space": {
+      "type": "streamable-http",
+      "url": "__REQUIREMENT_SPACE_MCP_URL__"
+    }
+  }
+}
